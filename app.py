@@ -4565,7 +4565,7 @@ def build_act_bytes(kind, company, date, darks, address, bikes, akb_count):
         add_bike_table(doc.tables[0], take, False, 0, company)
         add_bike_table(doc.tables[1], give, False, akb_total, company)
     else:
-        add_bike_table(doc.tables[0], take, True, akb_total, company)
+        add_bike_table(doc.tables[0], take, kind != 'sverka', akb_total, company)
     buffer = BytesIO()
     doc.save(buffer)
     return buffer.getvalue(), operation
@@ -5138,6 +5138,41 @@ def api_resolve_bikes():
         return jsonify({'success': False, 'error': 'Не разобрал: ' + ', '.join(missing[:8])})
     return jsonify({'success': True, 'bikes': bikes, 'missing': missing})
 
+LEASE_COMPANIES = {
+    'Vanta': ('ООО «ВАНТА БАЙКС»', '011 VB-VV', '21 февраля 2026 г.'),
+    'ВелоСтеп': ('ИП Степанов Павел Андреевич', 'АХО-01-10/2026', '1 октября 2026 г.'),
+}
+
+
+def build_lease_act(kind, company, date, address, take, give, akb_count):
+    from docx import Document
+    from io import BytesIO
+
+    doc = Document(os.path.join(DOC_DIR, f'{kind}_lease_2026.docx'))
+    landlord, contract, contract_date = LEASE_COMPANIES[company]
+    fill_doc_text(doc, {
+        '{АРЕНДОДАТЕЛЬ}': landlord,
+        '{НОМЕР_ДОГОВОРА}': contract,
+        '{ДАТА_ДОГОВОРА}': contract_date,
+        '{ДАТА}': date,
+        '{АДРЕС}': address or '________________',
+    })
+    bike_name, akb_name = equipment_names(company)
+    for table, bikes in zip(doc.tables, (take, give) if kind == 'zamena' else (take,)):
+        for number, bike in enumerate(bikes, start=1):
+            write_bike_row(table, [
+                number, bike_name, bike.get('gos') or '—', bike.get('iot') or '—',
+                '', *([''] if kind == 'zamena' else []),
+            ])
+        if kind != 'zamena':
+            for number in range(len(bikes) + 1, len(bikes) + akb_count + 1):
+                write_bike_row(table, [number, akb_name, '—', '—', ''])
+    buffer = BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
 @app.route('/api/make_document', methods=['POST'])
 @login_required
 def api_make_document():
@@ -5195,41 +5230,14 @@ def api_make_document():
             return jsonify({'success': False, 'error': 'Добавьте хотя бы один велосипед'})
         bikes = take
         extra_akb = len(bikes) * 2 if kind == 'postavka' or (kind == 'vyvoz' and full_kit) else (akb_count if kind == 'vyvoz' else 0)
-    template_name, operation = DOC_KINDS[kind]
-    if company == 'ВелоСтеп':
-        template_name = template_name.replace('_template.docx', '_velostep.docx')
-    path = os.path.join(DOC_DIR, template_name)
-    if not os.path.exists(path):
-        return jsonify({'success': False, 'error': 'Шаблон документа не найден на сервере'})
+    _, operation = DOC_KINDS[kind]
     try:
-        from docx import Document
-        from io import BytesIO
-        doc = Document(path)
-        akb_total = len(bikes) * 2 if kind != 'vyvoz' else extra_akb
-        if kind == 'zamena':
-            akb_total = 0
-        fill_doc_text(doc, {
-            '{ДАТА}': date,
-            '{ДС}': darks,
-            '{АДРЕС}': address,
-            '{ЗАБОР}': len(take),
-            '{ПОСТАВКА}': len(give),
-            '{ВЕЛО_ИТОГО}': len(bikes),
-            '{АКБ_ИТОГО}': akb_total,
-            '{ВСЕГО}': len(bikes) + akb_total,
-            '{таблица}': '',
-            '{КОМПАНИЯ}': company,
-        })
-        if kind == 'zamena':
-            add_bike_table(doc.tables[0], take, False, 0, company)
-            add_bike_table(doc.tables[1], give, False, 0, company)
-        elif kind == 'sverka':
-            add_bike_table(doc.tables[0], bikes, False, 0, company)
+        if kind == 'sverka':
+            payload, _ = build_act_bytes(kind, company, date, darks, address, bikes, 0)
+            from io import BytesIO
+            buffer = BytesIO(payload)
         else:
-            add_bike_table(doc.tables[0], bikes, True, extra_akb, company)
-        buffer = BytesIO()
-        doc.save(buffer)
-        buffer.seek(0)
+            buffer = build_lease_act(kind, company, date, address, take, give, extra_akb)
     except Exception as exc:
         logger.warning(f'Документ не собрался: {exc}')
         return jsonify({'success': False, 'error': 'Не удалось собрать документ'})
