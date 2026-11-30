@@ -1663,9 +1663,10 @@ function renderTicketsGrouped(tickets, containerId) {
         var level = window.darksPriority && window.darksPriority[String(group.darks)] === 'high';
         html += '<div class="darks-group' + (level ? ' is-high' : '') + '">';
         html += '<div class="darks-header"><span class="address">📍 ' + group.address + '</span><span class="darks-num">ДС ' + group.darks + ' · ' + group.tickets.length + '</span>';
-        html += '<button type="button" class="prio-btn' + (level ? ' on' : '') + '" data-darks="' + String(group.darks).replace(/"/g, '') + '" onclick="toggleDarksPriority(this)">' + (level ? 'Высокий' : 'Обычный') + '</button></div>';
+        html += '<button type="button" class="prio-btn' + (level ? ' on' : '') + '" data-darks="' + String(group.darks).replace(/"/g, '') + '" onclick="toggleDarksPriority(this)">' + (level ? 'Высокий' : 'Обычный') + '</button>';
         html += sentMark(group.darks, group.tickets.length);
         if (group.contact) { html += '<div class="darks-contact">📞 ' + group.contact + '</div>'; }
+        html += '</div>';
         for (var j = 0; j < group.tickets.length; j++) {
             var t = group.tickets[j];
             
@@ -1760,12 +1761,12 @@ function renderTicketsGrouped(tickets, containerId) {
             
             html += '<span class="field"><span class="field-label">Статус</span>';
             if (t.status === 'supply' || t.status === 'pickup' || t.status === 'gai') {
-                html += '<select class="status-select" data-uid="' + t.uid + '" data-old-status="🟡 В работе" onchange="updateStatus(this)" style="padding:2px 6px;border-radius:4px;border:1px solid #d1d5db;font-size:10px;background:white;width:100%;max-width:110px;cursor:pointer;">';
-                html += '<option value="🟡 В работе" selected>В работе</option>';
-                html += '<option value="✅ Выполнено">Выполнено</option>';
+                html += '<select class="status-select" data-uid="' + t.uid + '" data-old-status="🟡 В работе" onchange="updateStatus(this)">';
+                html += '<option value="🟡 В работе" selected>🟡 В работе</option>';
+                html += '<option value="✅ Выполнено">✅ Выполнено</option>';
                 html += '</select>';
             } else {
-                html += '<select class="status-select" data-uid="' + t.uid + '" data-old-status="' + statusDisplay + '" onchange="updateStatus(this)" style="padding:2px 6px;border-radius:4px;border:1px solid #d1d5db;font-size:10px;background:white;width:100%;max-width:100px;cursor:pointer;">';
+                html += '<select class="status-select" data-uid="' + t.uid + '" data-old-status="' + statusDisplay + '" onchange="updateStatus(this)">';
                 html += '<option value="🟡 В работе"' + (statusDisplay === '🟡 В работе' ? ' selected' : '') + '>🟡 В работе</option>';
                 html += '<option value="✅ Выполнено"' + (statusDisplay === '✅ Выполнено' ? ' selected' : '') + '>✅ Выполнено</option>';
                 html += '<option value="🔵 Доделать"' + (statusDisplay === '🔵 Доделать' ? ' selected' : '') + '>🔵 Доделать</option>';

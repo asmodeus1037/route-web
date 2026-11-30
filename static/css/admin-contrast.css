@@ -1,0 +1,98 @@
+body {
+    background: #f1f5fa;
+    color: #17273b;
+}
+
+#appContainer > h1 {
+    min-height: 48px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: #14283f;
+    color: #fff;
+    margin-bottom: 8px;
+}
+
+#appContainer > h1 .last-update,
+#appContainer > h1 .logout-btn {
+    color: #e2edff;
+}
+
+.top-actions { gap: 8px; }
+.action-group { border-color: #d6e1ec; border-radius: 10px; }
+.action-label { color: #425870; }
+.top-actions .btn {
+    border: 1px solid #b6cce1;
+    border-radius: 7px;
+    background: #f4f9ff;
+    color: #174874;
+}
+
+.top-actions .btn:hover { background: #e3effd; }
+.top-actions .btn-send { background: #1455c9; border-color: #1455c9; color: #fff; }
+.top-actions .btn-send:hover { background: #1044a4; }
+.top-actions .btn-clear-master { background: #fff6f7; border-color: #e5a2ad; color: #a1263d; }
+.top-actions .btn-clear-master:hover { background: #ffe4e9; }
+.top-actions .btn-notify { background: #fff3dd; border-color: #e4bd7d; color: #794504; }
+.top-actions .btn-notify:hover { background: #ffe7bd; }
+.top-actions .btn-bulk.active { background: #e6e1ff; border-color: #9b8ce3; color: #442d9b; }
+.tab-btn.active { background: #1455c9; color: #fff; }
+.stat-card { border: 1px solid #dae4ef; }
+.stat-card .num { color: #163454; }
+.stat-card .num#todoCount { color: #1755a4; }
+
+.darks-group {
+    padding: 0 8px 8px;
+    margin-bottom: 12px;
+    border: 1px solid #d3e0ed;
+    border-radius: 11px;
+    background: #f7fafd;
+}
+
+.darks-header {
+    margin: 0 -8px 8px;
+    padding: 10px 12px;
+    gap: 6px 12px;
+    border-radius: 10px 10px 0 0;
+    background: #233c57;
+}
+
+.darks-header .address { color: #fff; font-size: 15px; font-weight: 750; }
+.darks-header .darks-num { color: #eaf3ff; background: #365674; }
+.darks-header .darks-contact,
+.darks-header .sent-mark {
+    flex: 0 0 100%;
+    padding: 0;
+    margin: 0;
+    color: #e0edfb;
+    font-size: 12px;
+}
+
+.darks-header .sent-mark.warn { color: #ffdb98; }
+.darks-header .prio-btn.on { color: #861a2c; background: #ffe1e5; border-color: #efa2ae; }
+.darks-group .ticket-row { border-radius: 7px; margin-bottom: 4px; }
+
+#appContainer .darks-group.is-high .ticket-row {
+    background-color: #fff0f1 !important;
+    border-left: 3px solid #c92942 !important;
+}
+
+#appContainer .darks-group.is-high .ticket-row.selected {
+    outline: 2px solid #1455c9;
+    outline-offset: -2px;
+}
+
+.ticket-row .type-badge { white-space: normal; overflow-wrap: anywhere; }
+
+#appContainer .ticket-row select.master-select,
+#appContainer .ticket-row .status-select {
+    min-height: 32px;
+    max-width: none;
+    font-size: 12px;
+    border: 1px solid #c0d1e3;
+    border-radius: 7px;
+}
+
+#appContainer :is(button, a, input, select):focus-visible {
+    outline: 2px solid #2785e1;
+    outline-offset: 2px;
+}
