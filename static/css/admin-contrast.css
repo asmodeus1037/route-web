@@ -96,3 +96,10 @@ body {
     outline: 2px solid #2785e1;
     outline-offset: 2px;
 }
+
+
+/* Text remains selectable while browser caret navigation is visually quiet. */
+#appContainer .ticket-row .desc,
+#appContainer .ticket-row .id {
+    caret-color: transparent;
+}

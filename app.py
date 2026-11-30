@@ -5144,6 +5144,70 @@ LEASE_COMPANIES = {
 }
 
 
+def format_lease_act(doc, tables):
+    from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    section = doc.sections[0]
+    width = section.page_width - section.left_margin - section.right_margin
+    for paragraph in doc.paragraphs:
+        if paragraph.text.startswith('г. Москва\t'):
+            layout = paragraph.paragraph_format
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
+            layout.tab_stops.clear_all()
+            layout.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
+            break
+
+    for table in tables:
+        shares = (6, 35, 16, 19, 24) if len(table.columns) == 5 else (6, 32, 14, 17, 14, 17)
+        table.autofit = False
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        borders = OxmlElement('w:tblBorders')
+        for edge in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
+            border = OxmlElement('w:' + edge)
+            for key, value in (('val', 'single'), ('sz', '6'), ('color', '000000')):
+                border.set(qn('w:' + key), value)
+            borders.append(border)
+        properties = table._tbl.tblPr
+        for old in properties.findall(qn('w:tblBorders')):
+            properties.remove(old)
+        properties.insert_element_before(borders, 'w:shd', 'w:tblLayout', 'w:tblCellMar', 'w:tblLook')
+        for column, share in zip(table.columns, shares):
+            column.width = int(width * share / 100)
+        for index, row in enumerate(table.rows):
+            row_props = row._tr.get_or_add_trPr()
+            row_props.append(OxmlElement('w:cantSplit'))
+            if index == 0:
+                row_props.append(OxmlElement('w:tblHeader'))
+            for number, (cell, column) in enumerate(zip(row.cells, table.columns)):
+                cell.width = column.width
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+                cell_props = cell._tc.get_or_add_tcPr()
+                old_borders = cell_props.find(qn('w:tcBorders'))
+                if old_borders is not None:
+                    cell_props.remove(old_borders)
+                if index and number in (0, 2, 3):
+                    cell_props.append(OxmlElement('w:noWrap'))
+                for paragraph in cell.paragraphs:
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT if index and number == 1 else WD_ALIGN_PARAGRAPH.CENTER
+                    layout = paragraph.paragraph_format
+                    layout.space_before = layout.space_after = Pt(2)
+                    layout.line_spacing = 1
+                    wrap = OxmlElement('w:wordWrap')
+                    wrap.set(qn('w:val'), '0')
+                    props = paragraph._p.get_or_add_pPr()
+                    for old_wrap in props.findall(qn('w:wordWrap')):
+                        props.remove(old_wrap)
+                    props.insert_element_before(wrap, 'w:spacing', 'w:ind', 'w:jc')
+                    for run in paragraph.runs:
+                        run.font.name = 'Arial'
+                        run.font.size = Pt(9 if index == 0 else 10)
+
+
 def build_lease_act(kind, company, date, address, take, give, akb_count):
     from docx import Document
     from io import BytesIO
@@ -5161,12 +5225,13 @@ def build_lease_act(kind, company, date, address, take, give, akb_count):
     for table, bikes in zip(doc.tables, (take, give) if kind == 'zamena' else (take,)):
         for number, bike in enumerate(bikes, start=1):
             write_bike_row(table, [
-                number, bike_name, bike.get('gos') or '—', bike.get('iot') or '—',
+                number, bike_name.replace('\n', ' '), bike.get('gos') or '—', bike.get('iot') or '—',
                 '', *([''] if kind == 'zamena' else []),
             ])
         if kind != 'zamena':
             for number in range(len(bikes) + 1, len(bikes) + akb_count + 1):
                 write_bike_row(table, [number, akb_name, '—', '—', ''])
+    format_lease_act(doc, doc.tables[:2 if kind == 'zamena' else 1])
     buffer = BytesIO()
     doc.save(buffer)
     buffer.seek(0)
