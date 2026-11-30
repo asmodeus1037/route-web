@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Расход запчастей · Статистика</title>
+<link rel="stylesheet" href="/static/css/admin.css?v=26">
+<style>
+body { padding: 16px; color: #0f172a; }
+main { max-width: 980px; margin: auto; }
+a { color: #17549c; }
+h1 { margin: 12px 0 4px; text-align: left; font-size: 26px; }
+p { margin: 8px 0 14px; }
+form { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin: 16px 0; }
+label { display: grid; gap: 4px; }
+input, select, button, .download { font: inherit; min-height: 40px; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: white; }
+button { background: #0f172a; color: white; cursor: pointer; }
+.download { display: inline-flex; align-items: center; text-decoration: none; }
+table { width: 100%; border-collapse: collapse; background: white; }
+th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+thead, tfoot { background: #eef4fb; }
+summary { cursor: pointer; font-weight: 650; }
+.details-table { margin-top: 8px; }
+.scroll { overflow-x: auto; }
+.review { margin-top: 18px; padding: 12px; border: 1px solid #f1d38a; border-radius: 8px; background: #fff9e8; }
+.review ul { padding-left: 22px; }
+.review li { margin: 6px 0; }
+</style>
+</head>
+<body><main>
+<a href="{{ url_for('admin_stats') }}">← Статистика</a>
+<h1>Расход запчастей</h1>
+<p>Источник — «Отчет мастера». Период по дате выполнения, включая обе даты.</p>
+<form method="get">
+    <label>С <input type="date" name="start" value="{{ start }}" required></label>
+    <label>По <input type="date" name="end" value="{{ end }}" required></label>
+    <label>Мастер <select name="master">
+        <option value="">Все</option>
+        {% if master and (not report or master not in report.masters) %}<option selected>{{ master }}</option>{% endif %}
+        {% if report %}{% for name in report.masters %}
+        <option {% if name == master %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}{% endif %}
+    </select></label>
+    <button type="submit">Показать</button>
+    <a href="{{ url_for('admin_parts_usage') }}">Этот месяц</a>
+    {% if report %}<a class="download" href="{{ url_for('admin_parts_usage', start=start, end=end, master=master, format='csv') }}">Скачать CSV</a>{% endif %}
+</form>
+{% if error %}
+<p class="review" role="alert">{{ error }}</p>
+{% else %}
+{% if report.duplicates %}<p>Повторных строк учтено один раз: {{ report.duplicates }}.</p>{% endif %}
+<div class="scroll"><table>
+<thead><tr><th scope="col">Запчасть</th><th scope="col">Потрачено</th><th scope="col">Заявок</th></tr></thead>
+<tbody>
+{% for part in report.summary %}
+<tr><td><details>
+    <summary>{{ part.name }}</summary>
+    <table class="details-table"><thead><tr><th>Дата</th><th>Мастер</th><th>ID заявки</th><th>Шт.</th></tr></thead><tbody>
+    {% for row in part.details %}
+    <tr><td>{{ row.date }}</td><td>{{ row.master or '—' }}</td><td>{{ row.uid or '—' }}</td><td>{{ row.qty }}</td></tr>
+    {% endfor %}
+    </tbody></table>
+</details></td><td>{{ part.qty }} шт.</td><td>{{ part.count }}</td></tr>
+{% else %}
+<tr><td colspan="3">За выбранный период расход не найден.</td></tr>
+{% endfor %}
+</tbody>
+<tfoot><tr><th scope="row">Итого</th><td>{{ report.total }} шт.</td><td></td></tr></tfoot>
+</table></div>
+{% if report.issues %}
+<details class="review" open><summary>На сверку · {{ report.issues|length }}</summary>
+<ul>{% for row in report.issues %}<li>Строка {{ row.row }} · {{ row.date or 'без даты' }} · {{ row.master or 'без мастера' }} · {{ row.uid or 'без ID' }} · {{ row.reason }}. Запись: {{ row.raw }}</li>{% endfor %}</ul></details>
+{% endif %}
+{% endif %}
+</main></body>
+</html>

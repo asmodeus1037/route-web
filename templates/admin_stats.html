@@ -11,7 +11,8 @@
         h1 { font-size: 26px; margin: 0 0 6px; }
         .muted { color: #64748b; margin-bottom: 16px; }
         .switch { display: flex; gap: 8px; margin-bottom: 14px; }
-        .switch button { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 800; cursor: pointer; }
+        .switch a { color:#0f172a; text-decoration:none; }
+        .switch button, .switch a { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 800; cursor: pointer; }
         .switch button.on { background: #0f172a; color: #fff; }
         table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 14px; overflow: hidden; }
         th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid #eef2f6; font-size: 15px; vertical-align: top; }
@@ -32,6 +33,7 @@
         <div class="switch">
             <button type="button" class="on" onclick="showStats('masters', this)">Мастера</button>
             <button type="button" onclick="showStats('expenses', this)">Доп. расходы</button>
+            <a href="{{ url_for('admin_parts_usage') }}">Расход запчастей</a>
         </div>
         <div id="masters">
             <table>

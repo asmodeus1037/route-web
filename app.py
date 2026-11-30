@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 import re
 import json
@@ -7,7 +9,7 @@ import threading
 import fcntl
 from contextlib import contextmanager
 import requests
-from flask import Flask, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
+from flask import Response, Flask, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
 from datetime import datetime, timedelta
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
@@ -17,6 +19,7 @@ import html
 import logging
 import secrets
 from functools import wraps
+from parts_usage import part_usage
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
@@ -6460,6 +6463,45 @@ def admin_stats():
         start=start.isoformat(),
         end=end.isoformat(),
     )
+
+@app.route('/admin/stats/parts')
+@login_required
+def admin_parts_usage():
+    if session.get('role') != 'admin':
+        return redirect(url_for('login_page'))
+    today = get_msk_now().date()
+
+    def period_day(name, fallback):
+        try:
+            return datetime.strptime(request.args.get(name, ''), '%Y-%m-%d').date()
+        except ValueError:
+            return fallback
+
+    start, end = sorted((period_day('start', today.replace(day=1)), period_day('end', today)))
+    master = request.args.get('master', '').strip()
+    try:
+        rows = get_sheet_client().worksheet('Отчет мастера').get_all_values()
+        report = part_usage(rows, start, end, master, PARTS_SET, report_event_time)
+    except Exception:
+        logger.exception('Не удалось прочитать расход запчастей из отчёта мастера')
+        return render_template('admin_parts_usage.html', start=start, end=end, master=master,
+                               error='Не удалось прочитать «Отчет мастера». Проверьте доступ к листу и его заголовки.'), 503
+
+    if request.args.get('format') == 'csv':
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow(['Запчасть', 'Потрачено', 'Заявок'])
+        for item in report['summary']:
+            name = item['name']
+            if name.lstrip().startswith(('=', '+', '-', '@')):
+                name = "'" + name
+            writer.writerow([name, item['qty'], item['count']])
+        writer.writerow(['Итого', report['total'], ''])
+        return Response('\ufeff' + output.getvalue(), content_type='text/csv; charset=utf-8',
+                        headers={'Content-Disposition': f'attachment; filename="parts-{start}_{end}.csv"'})
+
+    return render_template('admin_parts_usage.html', start=start, end=end, master=master, report=report)
+
 
 @app.route('/master/<name>/stats')
 @login_required
