@@ -22,6 +22,9 @@
         .qty { display: flex; align-items: center; gap: 6px; }
         .qty button { width: 36px; height: 36px; border: 0; border-radius: 10px; background: #0f172a; color: #fff; font-size: 20px; font-weight: 800; cursor: pointer; }
         .qty input { width: 72px; height: 36px; text-align: center; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-weight: 800; }
+        .warehouse-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+        .warehouse-tabs a { text-decoration: none; color: #0f172a; background: white; border-radius: 10px; padding: 8px 14px; font-weight: 700; }
+        .warehouse-tabs a[aria-current] { color: white; background: #0f172a; }
         .legend { display: flex; gap: 8px; margin: 12px 0; }
         .legend span { border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 700; }
         .legend .low { background: #fef9c3; }
@@ -32,10 +35,21 @@
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
     <h1>Склад</h1>
+    <nav class="warehouse-tabs" aria-label="Склады">
+        <a href="{{ url_for('admin_zelenograd') }}" {% if warehouse == 'zelenograd' %}aria-current="page"{% endif %}>Зеленоград</a>
+        <a href="{{ url_for('admin_zelenograd', warehouse='ceh') }}" {% if warehouse == 'ceh' %}aria-current="page"{% endif %}>Цех-склад</a>
+    </nav>
+    {% if warehouse == 'ceh' %}
+    <h2>Цех-склад</h2>
+    <p class="lead">Остатки по принятым закупкам. <a href="{{ url_for('admin_purchase_orders') }}">История заказов</a></p>
     <section class="card">
-        <h2>Цех-склад</h2>
-        <p class="lead">Остатки цеха появятся после первой инвентаризации и подключения учёта.</p>
+        {% for row in rows %}
+        <div class="line"><span>{{ row.name }} <small>{{ row.supplier }} · {{ row.article }}</small></span><b>{{ row.qty }} шт</b></div>
+        {% else %}
+        <p>Пока нет оприходованных заказов.</p>
+        {% endfor %}
     </section>
+    {% else %}
     <h2>Зеленоград</h2>
     <p class="lead">Сюда запчасти кладёте только вы. Мастера забирают их себе в багажник. Жёлтым — 8 и меньше, красным — 4 и меньше.</p>
     <div class="legend"><span class="low">8 и меньше</span><span class="empty">4 и меньше</span></div>
@@ -51,6 +65,7 @@
         </div>
         {% endfor %}
     </section>
+    {% endif %}
 </div>
 <script>
 function paintZel(line, qty) {

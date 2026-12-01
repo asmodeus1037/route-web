@@ -742,6 +742,56 @@ def iot_tokens(value):
         tokens.append(digits)
     return tokens
 
+def load_xdevice_objects(token):
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    items = []
+    seen = set()
+    offset = 0
+    total = None
+    deadline = time.monotonic() + 40
+    for _ in range(50):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Не успели прочитать список модулей IoT")
+        params = {"limit": 5000}
+        if offset:
+            params["offset"] = offset
+        response = requests.get(XDEVICE_URL, params=params, headers=headers, timeout=min(remaining, 15))
+        if offset and total is None and response.status_code in (400, 422):
+            return items
+        response.raise_for_status()
+        payload = response.json()
+        page = payload
+        if isinstance(payload, dict):
+            page = next((payload[key] for key in ('items', 'data', 'objects', 'result', 'rows')
+                         if isinstance(payload.get(key), list)), None)
+        if not isinstance(page, list):
+            raise RuntimeError("Ответ IoT не список")
+        if not page:
+            return items
+        added = 0
+        for obj in page:
+            if not isinstance(obj, dict):
+                continue
+            key = str(obj.get('id') or obj.get('_id') or obj.get('objectId') or '') or json.dumps(obj, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(obj)
+            added += 1
+        declared_total = payload.get('total') if isinstance(payload, dict) else None
+        if str(declared_total).isdigit():
+            total = int(declared_total)
+        if total is not None and len(items) >= total:
+            return items
+        if not added:
+            if total is not None and len(items) < total:
+                raise RuntimeError("Поставщик вернул повторную страницу списка IoT")
+            return items
+        offset += len(page)
+    raise RuntimeError("Достигнут предел страниц списка модулей IoT")
+
+
 def refresh_xdevice_points(force=False):
     global _xdevice_points, _xdevice_loaded_at, _xdevice_error
     now_ts = time.time()
@@ -756,21 +806,7 @@ def refresh_xdevice_points(force=False):
     try:
         if not force and _xdevice_points and time.time() - _xdevice_loaded_at < XDEVICE_TTL:
             return
-        response = requests.get(
-            XDEVICE_URL,
-            params={"limit": 5000},
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-            timeout=40,
-        )
-        response.raise_for_status()
-        items = response.json()
-        if isinstance(items, dict):
-            for key in ('items', 'data', 'objects', 'result', 'rows'):
-                if isinstance(items.get(key), list):
-                    items = items[key]
-                    break
-        if not isinstance(items, list):
-            raise RuntimeError("Ответ IoT не список")
+        items = load_xdevice_objects(token)
         points = {}
         for obj in items:
             if not isinstance(obj, dict):
@@ -783,13 +819,13 @@ def refresh_xdevice_points(force=False):
                 "online": bool(state.get("online")) if isinstance(state, dict) else False,
                 "name": str(obj.get("name") or ""),
                 "at": (state.get("time") if isinstance(state, dict) else 0) or 0,
-                "object_id": str(obj.get("id") or obj.get("_id") or ""),
+                "object_id": str(obj.get("id") or obj.get("_id") or obj.get("objectId") or ""),
                 "lock": bool(state.get("lock")) if isinstance(state, dict) else False,
             }
             if not point["object_id"] and lat is None:
                 continue
             keys = set()
-            for field in (obj.get("name"), obj.get("id"), obj.get("_id"), obj.get("description")):
+            for field in (obj.get("name"), obj.get("title"), obj.get("label"), obj.get("id"), obj.get("_id"), obj.get("description")):
                 keys.update(iot_tokens(field))
             tags = obj.get("tags")
             if isinstance(tags, list):
@@ -3316,7 +3352,10 @@ def process_queue_background():
         try:
             time.sleep(10)
             drop_retired_masters()
-            flush_queue()
+            try:
+                flush_queue()
+            finally:
+                retry_purchase_sync()
             if time.time() - _app_started_at < 30:
                 continue
             if time.time() - _last_google_import >= 180:
@@ -7426,6 +7465,8 @@ def api_parts_catalog():
 def admin_zelenograd():
     if session.get('role') != 'admin':
         return redirect(url_for('login_page'))
+    if request.method == 'GET' and request.args.get('warehouse') == 'ceh':
+        return render_template('admin_zelenograd.html', warehouse='ceh', rows=workshop_stock())
     parts_now()
     notice = ''
     error = ''
@@ -7449,7 +7490,7 @@ def admin_zelenograd():
                 notice = f'На склад Зеленоград: {part_name} × {qty}'
     stock = load_zelenograd()
     rows = [{'name': name, 'qty': int(stock.get(name) or 0), 'price': price} for name, price in PARTS]
-    return render_template('admin_zelenograd.html', rows=rows, parts=PARTS, notice=notice, error=error)
+    return render_template('admin_zelenograd.html', warehouse='zelenograd', rows=rows, parts=PARTS, notice=notice, error=error)
 
 PURCHASE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'purchase', 'catalog.json')
 PURCHASE_CART = os.path.join(CACHE_DIR, 'purchase_cart.json')
@@ -7645,7 +7686,24 @@ def load_purchase_orders():
     return orders if isinstance(orders, list) else []
 
 def save_purchase_orders(orders):
-    _write_json(PURCHASE_ORDERS, {'orders': orders})
+    temporary = PURCHASE_ORDERS + '.tmp'
+    _write_json(temporary, {'orders': orders})
+    with open(PURCHASE_ORDERS + '.pending', 'a', encoding='utf-8'):
+        pass
+    os.replace(temporary, PURCHASE_ORDERS)
+
+
+def workshop_stock():
+    stock = {}
+    for order in load_purchase_orders():
+        for item in order.get('workshop_receipt') or []:
+            key = (order.get('supplier_id'), item['article'])
+            entry = stock.setdefault(key, {
+                'supplier': order.get('supplier') or '', 'article': item['article'],
+                'name': item['name'], 'qty': 0,
+            })
+            entry['qty'] += item['qty']
+    return sorted(stock.values(), key=lambda row: (row['name'].casefold(), row['article']))
 
 def purchase_catalog_by_id(code):
     for catalog in load_purchase_catalog():
@@ -7710,18 +7768,40 @@ def write_supply_sheet(orders):
                 '' if price is None else price,
                 amount,
             ])
-    sheet.batch_clear(['A2:I5000'])
+    used = len(sheet.col_values(1)) - 1
+    rows.extend([[''] * len(SUPPLY_HEADER) for _ in range(max(0, used - len(rows)))])
+    if len(rows) + 1 > sheet.row_count:
+        sheet.add_rows(len(rows) + 1 - sheet.row_count)
     if rows:
-        sheet.update(values=rows, range_name=f'A2:I{1 + len(rows)}', value_input_option='USER_ENTERED')
+        sheet.update(values=rows, range_name=f'A2:I{1 + len(rows)}', value_input_option='RAW')
 
-def remember_supply(orders):
-    warning = ''
-    try:
-        write_supply_sheet(orders)
-    except Exception as exc:
-        logger.warning(f'Поставка в таблицу не записалась: {exc}')
-        warning = 'На сайте заказ лежит. В лист «Поставка запчастей» сейчас не записалось.'
-    return warning
+
+def retry_purchase_sync():
+    pending = PURCHASE_ORDERS + '.pending'
+    if not os.path.exists(pending):
+        return ''
+    with data_file_lock('purchase-sync', blocking=False) as acquired:
+        if not acquired:
+            return 'Google Таблица обновляется в фоне.'
+        try:
+            if os.stat(pending).st_mtime > time.time():
+                return 'Сайт повторит запись в Google Таблицу после паузы.'
+        except FileNotFoundError:
+            return ''
+        try:
+            with data_file_lock('purchase-cart'):
+                orders = load_purchase_orders()
+            write_supply_sheet(orders)
+            with data_file_lock('purchase-cart'):
+                if load_purchase_orders() == orders:
+                    os.remove(pending)
+        except Exception as exc:
+            logger.warning(f'Поставка в таблицу не записалась: {exc}')
+            if is_quota_error(exc):
+                retry_at = time.time() + 60
+                os.utime(pending, (retry_at, retry_at))
+            return 'Заказ сохранён. Сайт повторит запись в Google Таблицу.'
+    return ''
 
 def items_for_order(order, payload):
     catalog = {item.get('article'): item for item in purchase_catalog_by_id(order.get('supplier_id')).get('items') or []}
@@ -7798,7 +7878,7 @@ def api_purchase_order():
         save_purchase_orders(orders)
         cart[code] = {}
         save_purchase_cart(cart)
-    warning = remember_supply(orders)
+    warning = retry_purchase_sync()
     return jsonify({
         'success': True,
         'order': order,
@@ -7850,21 +7930,39 @@ def admin_purchase_order(order_id):
 def api_purchase_order_update(order_id):
     if session.get('role') != 'admin':
         return jsonify({'success': False, 'error': 'Только для руководителя'}), 403
-    orders = load_purchase_orders()
-    order = next((item for item in orders if item.get('id') == order_id), None)
-    if not order:
-        return jsonify({'success': False, 'error': 'Такого заказа нет'})
-    data = request.json or {}
-    status = str(data.get('status') or '').strip()
-    if status not in SUPPLY_STATUSES:
-        status = order.get('status') or 'Заказано'
-    items = items_for_order(order, data.get('items') or [])
-    if not items:
-        return jsonify({'success': False, 'error': 'Оставь хотя бы одну позицию'})
-    order['status'] = status
-    order['items'] = items
-    save_purchase_orders(orders)
-    warning = remember_supply(orders)
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Проверьте данные заказа'}), 400
+    with data_file_lock('purchase-cart'):
+        orders = load_purchase_orders()
+        order = next((item for item in orders if item.get('id') == order_id), None)
+        if not order:
+            return jsonify({'success': False, 'error': 'Такого заказа нет'}), 404
+        if data.get('revision') != order.get('revision', 0):
+            return jsonify({'success': False, 'error': 'Заказ уже изменился. Обновите страницу.'}), 409
+        if data.get('action') == 'reopen':
+            if order.get('status') != 'Пришло':
+                return jsonify({'success': False, 'error': 'Заказ уже открыт для правок'}), 409
+            order['status'] = 'Заказано'
+        else:
+            if order.get('status') == 'Пришло':
+                return jsonify({'success': False, 'error': 'Сначала нажмите «Исправить»'}), 409
+            status = data.get('status')
+            payload = data.get('items')
+            if status not in SUPPLY_STATUSES or not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
+                return jsonify({'success': False, 'error': 'Проверьте статус и позиции заказа'}), 400
+            items = items_for_order(order, payload)
+            if not items:
+                return jsonify({'success': False, 'error': 'Оставьте хотя бы одну позицию'}), 400
+            order['status'] = status
+            order['items'] = items
+            if status == 'Пришло':
+                order['workshop_receipt'] = items
+            elif status == 'Отменён':
+                order.pop('workshop_receipt', None)
+        order['revision'] = order.get('revision', 0) + 1
+        save_purchase_orders(orders)
+    warning = retry_purchase_sync()
     return jsonify({'success': True, 'warning': warning, 'total': order_total(order), 'text': purchase_order_text(order)})
 
 @app.route('/master/<name>/darks/<darks_number>/done/<uid>', methods=['POST'])

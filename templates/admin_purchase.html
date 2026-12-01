@@ -36,7 +36,9 @@
         .card img, .no-photo { width: 100%; height: 160px; object-fit: contain; background: #f8fafc; }
         .no-photo { display: flex; align-items: center; justify-content: center; color: #94a3b8; }
         .body { padding: 10px 12px 12px; }
-        .article { font-weight: 800; }
+        .article { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 800; }
+        .favorite { border: 0; border-radius: 8px; padding: 4px 8px; background: #f1f5f9; color: #475569; font-size: 18px; cursor: pointer; }
+        .favorite[aria-pressed="true"] { background: #ffe4e6; color: #be123c; }
         .name { min-height: 40px; margin: 4px 0 8px; }
         .meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 13px; }
         .price { font-weight: 800; }
@@ -104,6 +106,40 @@ var section = 'Все';
 var cartSaves = Promise.resolve();
 var unsaved = new Map();
 var savingOrder = false;
+var favoritesKey = 'purchase-favorites-v1';
+var favorites;
+try {
+    favorites = new Set(JSON.parse(localStorage.getItem(favoritesKey) || '[]'));
+} catch (_) {
+    favorites = new Set();
+}
+function favoriteKey(article) {
+    return JSON.stringify([active, article]);
+}
+function updateFavoriteButton(button, selected) {
+    var label = selected ? 'Убрать из избранного' : 'Добавить в избранное';
+    button.setAttribute('aria-pressed', String(selected));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.textContent = selected ? '♥' : '♡';
+}
+function toggleFavorite(button) {
+    var key = favoriteKey(button.closest('[data-article]').dataset.article);
+    var selected = !favorites.has(key);
+    if (selected) favorites.add(key);
+    else favorites.delete(key);
+    try {
+        localStorage.setItem(favoritesKey, JSON.stringify(Array.from(favorites)));
+    } catch (_) {
+        if (selected) favorites.delete(key);
+        else favorites.add(key);
+        alert('Браузер не смог сохранить избранное.');
+        return;
+    }
+    updateFavoriteButton(button, selected);
+    renderSections();
+    if (section === 'Избранное' && !selected) renderBoard();
+}
 
 function esc(value) {
     return String(value || '').replace(/[&<>"']/g, function(ch) {
@@ -143,11 +179,12 @@ function pickSection(name) {
 }
 function renderSections() {
     var book = current();
-    var counts = {'Все': book.items.length};
+    var counts = {'Все': book.items.length, 'Избранное': 0};
     book.items.forEach(function(item) {
         counts[item.section] = (counts[item.section] || 0) + 1;
+        if (favorites.has(favoriteKey(item.article))) counts['Избранное']++;
     });
-    var names = ['Все'].concat(book.sections || []);
+    var names = ['Все', 'Избранное'].concat(book.sections || []);
     var html = '';
     names.forEach(function(name) {
         html += '<button type="button" class="' + (name === section ? 'on' : '') + '" onclick="pickSection(this.getAttribute(\'data-name\'))" data-name="' + esc(name) + '">' + esc(name) + ' <span class="count">' + (counts[name] || 0) + '</span></button>';
@@ -161,7 +198,9 @@ function renderSections() {
 function visibleItems() {
     var query = (document.getElementById('q').value || '').trim().toLowerCase();
     return current().items.filter(function(item) {
-        if (section !== 'Все' && item.section !== section) return false;
+        if (section === 'Избранное') {
+            if (!favorites.has(favoriteKey(item.article))) return false;
+        } else if (section !== 'Все' && item.section !== section) return false;
         if (!query) return true;
         return (item.name + ' ' + item.article).toLowerCase().indexOf(query) !== -1;
     });
@@ -180,7 +219,11 @@ function renderBoard() {
         html += '<article class="card' + (qty ? ' in' : '') + '" data-article="' + esc(item.article) + '">';
         if (item.photo) html += '<img src="' + esc(item.photo) + '" alt="">';
         else html += '<div class="no-photo">Нет фото</div>';
-        html += '<div class="body"><div class="article">' + esc(item.article) + '</div>';
+        var selected = favorites.has(favoriteKey(item.article));
+        var favoriteLabel = selected ? 'Убрать из избранного' : 'Добавить в избранное';
+        html += '<div class="body"><div class="article">' + esc(item.article)
+            + '<button type="button" class="favorite" onclick="toggleFavorite(this)" aria-pressed="' + selected
+            + '" aria-label="' + favoriteLabel + '" title="' + favoriteLabel + '">' + (selected ? '♥' : '♡') + '</button></div>';
         html += '<div class="name">' + esc(item.name) + '</div>';
         html += '<div class="meta"><span class="price">' + esc(item.price_text) + (item.cash ? ' безнал' : '') + '</span>';
         html += '<span class="badge ' + kind + '">' + esc(item.stock) + '</span></div>';

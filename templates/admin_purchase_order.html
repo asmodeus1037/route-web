@@ -41,28 +41,40 @@
     <p class="lead">{{ order.date }} · {{ order.supplier }}. Цена остаётся той, по которой заказывали.</p>
     {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
     {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
+    {% set locked = order.status == 'Пришло' %}
     <div class="card">
+        {% if locked %}
+        <p><b>Пришло</b></p>
+        <p class="muted">{% if order.workshop_receipt %}Принято на цех-склад.{% else %}Заказ отмечен как полученный до подключения учёта цеха.{% endif %}</p>
+        {% else %}
         <label for="status">Статус</label>
         <select id="status">
             {% for status in statuses %}
             <option value="{{ status }}" {% if order.status == status %}selected{% endif %}>{{ status }}</option>
             {% endfor %}
         </select>
+        <p class="muted">Перед сохранением статуса «Пришло» укажите фактически полученное количество. Уберите строки, которые не приехали.</p>
+        {% if order.workshop_receipt %}<p class="muted">Предыдущая приёмка остаётся в остатках, пока вы не сохраните исправленную.</p>{% endif %}
+        {% endif %}
     </div>
     <div class="card" id="lines"></div>
+    {% if not locked %}
     <div class="card">
         <label for="find">Добавить из каталога {{ order.supplier }}</label>
         <input id="find" type="text" placeholder="Артикул или название" oninput="renderHits()">
         <div class="hits" id="hits"></div>
     </div>
+    {% endif %}
     <div class="actions">
-        <button type="button" onclick="saveOrder()">Сохранить</button>
+        <button type="button" id="orderAction" onclick="saveOrder()">{{ 'Исправить' if locked else 'Сохранить' }}</button>
         <button type="button" class="ghost" onclick="copyOrder()">Скопировать заказ</button>
     </div>
 </div>
 <script>
 var choices = {{ choices|tojson }};
 var lines = {{ order['items']|tojson }};
+var locked = {{ locked|tojson }};
+var revision = {{ order.revision|default(0)|tojson }};
 function esc(value) {
     return String(value || '').replace(/[&<>"']/g, function(ch) {
         return {'&':'&','<':'<','>':'>','"':'"',"'":'&#39;'}[ch];
@@ -80,9 +92,10 @@ function renderLines() {
         html += '<div class="line">';
         html += '<b>' + esc(item.article) + '</b>';
         html += '<span>' + esc(item.name) + '</span>';
-        html += '<input type="number" min="1" value="' + item.qty + '" onchange="setQty(' + index + ', this.value)">';
+        html += locked ? '<span>' + item.qty + ' шт</span>'
+            : '<input type="number" min="1" value="' + item.qty + '" onchange="setQty(' + index + ', this.value)">';
         html += '<span>' + money(item) + ' ₽</span>';
-        html += '<button type="button" onclick="removeLine(' + index + ')">×</button>';
+        if (!locked) html += '<button type="button" onclick="removeLine(' + index + ')">×</button>';
         html += '</div>';
     });
     html += '<div class="sum">' + total + ' ₽</div>';
@@ -136,15 +149,24 @@ function copyOrder() {
     alert(text);
 }
 function saveOrder() {
-    fetch('/api/purchase_order/{{ order.id }}', {
+    var button = document.getElementById('orderAction');
+    if (button.disabled) return;
+    button.disabled = true;
+    var request = locked ? {action: 'reopen', revision: revision}
+        : {status: document.getElementById('status').value, items: lines, revision: revision};
+    fetch({{ url_for('api_purchase_order_update', order_id=order.id)|tojson }}, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({status: document.getElementById('status').value, items: lines})
+        body: JSON.stringify(request)
     }).then(function(response) { return response.json(); }).then(function(data) {
-        if (!data.success) { alert(data.error || 'Не записалось'); return; }
-        alert(data.warning || 'Заказ обновлён');
-    }).catch(function() { alert('Нет сети'); });
+        if (!data.success) {
+            alert(data.error || 'Не записалось');
+            return;
+        }
+        if (data.warning) alert(data.warning);
+        location.reload();
+    }).catch(function() { alert('Нет сети'); }).finally(function() { button.disabled = false; });
 }
 renderLines();
 </script>
