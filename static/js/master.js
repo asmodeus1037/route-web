@@ -217,8 +217,7 @@ function refuseEvacuation(name, darks, uid) {
         url: '/master/' + name + '/darks/' + darks + '/done/' + uid,
         method: 'POST',
         body: formBody(fd),
-        uid: uid,
-        okText: 'Закрыто: отказ от эвакуации'
+        uid: uid
     });
 }
 
@@ -284,24 +283,17 @@ function submitEvacuation(name, darksNumber, uid, gos) {
         }
     };
     
-    try {
-        queueAction({
-            url: '/master/evacuation/replace',
-            method: 'POST',
-            body: JSON.stringify(data),
-            contentType: 'application/json',
-            uid: uid,
-            okText: 'Замена ушла'
-        });
-    } catch (error) {
+    if (!sendOrQueue({
+        url: '/master/evacuation/replace',
+        method: 'POST',
+        body: JSON.stringify(data),
+        contentType: 'application/json',
+        uid: uid
+    })) {
         delete window.swapLock[uid];
         refreshNewBike(uid);
-        showToast('Не удалось сохранить замену на телефоне. Данные остались в форме.', true);
-        return false;
     }
-    showToast('Замена сохранена на телефоне и ждёт подтверждения сервера.');
-    flushOutbox();
-    
+
     return false;
 }
 
@@ -326,37 +318,41 @@ function writeOutbox(items) {
     hideQueuedTickets();
 }
 
-function queueAction(item) {
-    var items = readOutbox().filter(function(x) { return x.uid !== item.uid; });
-    item.id = Date.now() + '-' + Math.random().toString(16).slice(2);
-    items.push(item);
-    writeOutbox(items);
+function currentMaster() {
+    return document.body.getAttribute('data-master') || '';
+}
+
+function masterOutbox() {
+    var master = currentMaster();
+    if (!master) return [];
+    return readOutbox().filter(function(item) {
+        return !item.master || item.master === master;
+    });
 }
 
 function hideQueuedTickets() {
-    var uids = {};
-    readOutbox().forEach(function(x) { if (x.uid) uids[x.uid] = 1; });
-    var cards = document.querySelectorAll('[data-uid]');
-    for (var i = 0; i < cards.length; i++) {
-        if (uids[cards[i].getAttribute('data-uid')]) cards[i].style.display = 'none';
-    }
+    var queued = new Set(masterOutbox().map(function(item) { return item.uid; }));
+    document.querySelectorAll('[data-uid]').forEach(function(card) {
+        if (queued.has(card.getAttribute('data-uid'))) card.style.display = 'none';
+    });
 }
 
 function renderOutboxBar() {
-    var count = readOutbox().length;
+    var items = masterOutbox();
     var bar = document.getElementById('outboxBar');
+    if (!bar && !items.length) return;
     if (!bar) {
         bar = document.createElement('div');
         bar.id = 'outboxBar';
         bar.className = 'outbox-bar';
+        bar.setAttribute('role', 'status');
         document.body.insertBefore(bar, document.body.firstChild);
     }
-    if (!count) {
-        bar.style.display = 'none';
-        return;
-    }
-    bar.style.display = 'block';
-    bar.textContent = 'На телефоне ждёт отправки: ' + count + '. Уйдёт само, когда появится сеть.';
+    bar.style.display = items.length ? 'block' : 'none';
+    var rejected = items.find(function(item) { return item.error; });
+    bar.textContent = rejected
+        ? 'Не принято сервером (' + rejected.uid + '): ' + rejected.error + '. Данные сохранены на телефоне.'
+        : 'Ждут подтверждения сервера: ' + items.length + '. Отправятся при восстановлении связи.';
 }
 
 function formBody(formData) {
@@ -375,7 +371,7 @@ function readJsonResponse(response) {
 
 function flushOutbox() {
     if (outboxFlushing || !navigator.onLine) return;
-    var items = readOutbox();
+    var items = masterOutbox();
     if (!items.length) return;
     outboxFlushing = true;
     var lastIndex = items.findIndex(function(item) { return item.id === lastOutboxAttempt; });
@@ -390,11 +386,19 @@ function flushOutbox() {
         .then(readJsonResponse)
         .then(function(data) {
             outboxFlushing = false;
-            if (data && data.success) {
+            if (data && data.success === true) {
                 writeOutbox(readOutbox().filter(function(x) { return x.id !== item.id; }));
                 lastOutboxAttempt = null;
-                if (item.okText) showToast(item.okText);
+                showToast('Сервер принял результат');
                 flushOutbox();
+            } else {
+                var error = (data && data.error) || 'Сервер не подтвердил отправку';
+                var pending = readOutbox();
+                var saved = pending.find(function(action) { return action.id === item.id; });
+                if (saved && saved.error !== error) {
+                    saved.error = error;
+                    writeOutbox(pending);
+                }
             }
         })
         .catch(function() {
@@ -403,45 +407,25 @@ function flushOutbox() {
 }
 
 function sendOrQueue(opts) {
-    var card = document.getElementById('ticket-' + opts.uid);
-    function hideCard(saved) {
-        if (card) card.style.display = 'none';
-        showToast(saved ? 'Сохранено на телефоне. Отправится, когда будет сеть.' : (opts.okText || 'Готово'));
+    var master = currentMaster();
+    if (!master) return false;
+    var items = readOutbox();
+    if (items.some(function(item) {
+        return item.uid === opts.uid && (!item.master || item.master === master);
+    })) return true;
+    try {
+        items.push(Object.assign({}, opts, {
+            master: master,
+            id: Date.now() + '-' + Math.random().toString(16).slice(2)
+        }));
+        writeOutbox(items);
+    } catch (error) {
+        showToast('Не удалось сохранить результат на телефоне. Повторите отправку.', true);
+        return false;
     }
-    var fetchOpts = { method: opts.method || 'POST', credentials: 'same-origin' };
-    if (opts.body) {
-        fetchOpts.body = opts.body;
-        fetchOpts.headers = { 'Content-Type': opts.contentType || 'application/x-www-form-urlencoded' };
-    }
-    if (!navigator.onLine) {
-        queueAction(opts);
-        hideCard(true);
-        return;
-    }
-    if (opts.hideNow) hideCard(false);
-    fetch(opts.url, fetchOpts)
-        .then(readJsonResponse)
-        .then(function(data) {
-            if (!data || data.success === false) {
-                var message = (data && data.error) ? data.error : 'Не получилось';
-                if (opts.hideNow && message.indexOf('Заполните') === -1 && message.indexOf('Недостаточно') === -1) {
-                    queueAction(opts);
-                    showToast('Сохранено на телефоне. Отправится, когда будет сеть.', true);
-                    return;
-                }
-                showToast(message, true);
-                return;
-            }
-            if (opts.reload) {
-                window.location.reload();
-                return;
-            }
-            if (!opts.hideNow) hideCard(false);
-        })
-        .catch(function() {
-            queueAction(opts);
-            hideCard(true);
-        });
+    showToast('Сохранено на телефоне');
+    flushOutbox();
+    return true;
 }
 
 function togglePanel(uid) {
@@ -505,7 +489,10 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 document.addEventListener('visibilitychange', function() {
-    if (!document.hidden) refreshMasterHome();
+    if (!document.hidden) {
+        flushOutbox();
+        refreshMasterHome();
+    }
 });
 setInterval(refreshMasterHome, 20000);
 window.addEventListener('pageshow', function(event) {
@@ -528,6 +515,12 @@ if (window.visualViewport) {
     });
 }
 window.addEventListener('online', flushOutbox);
+window.addEventListener('storage', function(event) {
+    if (event.key === OUTBOX_KEY) {
+        renderOutboxBar();
+        hideQueuedTickets();
+    }
+});
 setInterval(flushOutbox, 20000);
 
 // ============================================================
@@ -551,8 +544,7 @@ function transitCloseTicket(form, action) {
         url: form.action,
         method: 'POST',
         body: formBody(fd),
-        uid: uid,
-        okText: 'Готово'
+        uid: uid
     });
     return false;
 }
@@ -583,8 +575,7 @@ function openTakenModal(name, darks, uid) {
             url: '/master/' + name + '/darks/' + darks + '/taken_no_replace/' + uid,
             method: 'POST',
             body: formBody(fd),
-            uid: uid,
-            okText: 'Забрано ' + count + ' шт. без замены'
+            uid: uid + count + ' шт. без замены'
         });
         closeModal('takenModal');
         return false;
@@ -610,8 +601,7 @@ function openReplaceNoModal(name, darks, uid) {
             url: '/master/' + name + '/darks/' + darks + '/replace_no/' + uid,
             method: 'POST',
             body: formBody(fd),
-            uid: uid,
-            okText: 'Отмечено: куратор не предоставил'
+            uid: uid
         });
         closeModal('replaceNoModal');
         return false;
@@ -638,8 +628,7 @@ function closeTicketInstant(name, darks, uid, action) {
     sendOrQueue({
         url: '/master/' + name + '/darks/' + darks + '/' + action + '/' + uid,
         method: 'GET',
-        uid: uid,
-        okText: 'Заявка перенесена: вело не найдено'
+        uid: uid
     });
     return false;
 }
@@ -803,8 +792,7 @@ function closeTicket(form) {
         url: form.action,
         method: 'POST',
         body: formBody(fd),
-        uid: uid,
-        okText: 'Готово'
+        uid: uid
     });
     return false;
 }
@@ -832,8 +820,7 @@ function openModal(name, darks, uid, type, title) {
                 url: '/master/' + name + '/darks/' + darks + '/evacuation/' + uid,
                 method: 'POST',
                 body: formBody(fd),
-                uid: uid,
-                okText: 'Эвакуация отмечена. Заявка ушла руководителю'
+                uid: uid
             });
             closeModal('reasonModal');
             return false;
@@ -854,8 +841,7 @@ function openModal(name, darks, uid, type, title) {
                 url: '/master/' + name + '/darks/' + darks + '/redo/' + uid,
                 method: 'POST',
                 body: formBody(fd),
-                uid: uid,
-                okText: 'Заявка снята с вас. Она у руководителя без мастера'
+                uid: uid
             });
             closeModal('reasonModal');
             return false;
@@ -866,29 +852,13 @@ function openModal(name, darks, uid, type, title) {
     modal.classList.add('active');
 }
 
-function hideTicket(uid) {
-    var card = document.getElementById('ticket-' + uid);
-    if (card) card.style.display = 'none';
-}
-
-function postTransit(url, body, uid, okText) {
-    fetch(url, {
+function postTransit(url, body, uid) {
+    sendOrQueue({
+        url: url,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(body)
-    })
-    .then(readJsonResponse)
-    .then(function(result) {
-        if (result.success) {
-            hideTicket(uid);
-            showToast(okText);
-        } else {
-            showToast(result.error || 'Не получилось', true);
-        }
-    })
-    .catch(function() {
-        showToast('Нет сети. Повторите, когда связь появится', true);
+        body: JSON.stringify(body),
+        contentType: 'application/json',
+        uid: uid
     });
 }
 
@@ -900,7 +870,7 @@ function submitSupply(name, uid) {
         return;
     }
     if (!confirm('Поставка: ' + qty + ' вело. АКБ запишутся как ' + (qty * 2) + '.')) return;
-    postTransit('/master/' + encodeURIComponent(name) + '/supply/' + encodeURIComponent(uid), { qty: qty }, uid, 'Поставка закрыта');
+    postTransit('/master/' + encodeURIComponent(name) + '/supply/' + encodeURIComponent(uid), { qty: qty }, uid);
 }
 
 function buildPickupSlots(uid) {
@@ -1058,7 +1028,7 @@ function submitPickup(name, uid) {
     }
     var akb = parseInt(akbText, 10);
     if (!confirm('Вывоз: ' + bikes.length + ' вело, АКБ ' + akb + '.')) return;
-    postTransit('/master/' + encodeURIComponent(name) + '/pickup/' + encodeURIComponent(uid), { bikes: bikes, akb: akb }, uid, 'Вывоз закрыт');
+    postTransit('/master/' + encodeURIComponent(name) + '/pickup/' + encodeURIComponent(uid), { bikes: bikes, akb: akb }, uid);
 }
 
 function submitGai(name, uid) {
@@ -1070,5 +1040,5 @@ function submitGai(name, uid) {
         return;
     }
     if (!confirm('Отдать велосипед ' + gos + '? Старый в ГАИ подтверждать не нужно.')) return;
-    postTransit('/master/' + encodeURIComponent(name) + '/gai/' + encodeURIComponent(uid), { serial: frame, gos: gos, iot: iot }, uid, 'Замена ГАИ закрыта');
+    postTransit('/master/' + encodeURIComponent(name) + '/gai/' + encodeURIComponent(uid), { serial: frame, gos: gos, iot: iot }, uid);
 }
