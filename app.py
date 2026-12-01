@@ -5536,10 +5536,6 @@ def service_worker():
     response.headers['Cache-Control'] = 'no-cache'
     return response
 
-@app.route('/data/<path:filename>')
-def data_files(filename):
-    return send_from_directory('/data', filename)
-
 # ============================================================
 # АДМИН-ПАНЕЛЬ
 # ============================================================

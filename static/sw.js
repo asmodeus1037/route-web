@@ -1,11 +1,19 @@
-var CACHE = 'route-master-v15';
+var CACHE = 'route-master-v16';
 
 self.addEventListener('install', function() {
     self.skipWaiting();
 });
 
 self.addEventListener('activate', function(event) {
-    event.waitUntil(self.clients.claim());
+    event.waitUntil(caches.keys().then(function(keys) {
+        return Promise.all(keys.filter(function(key) {
+            return key.indexOf('route-master-') === 0 && key !== CACHE;
+        }).map(function(key) {
+            return caches.delete(key);
+        }));
+    }).then(function() {
+        return self.clients.claim();
+    }));
 });
 
 self.addEventListener('fetch', function(event) {
@@ -13,12 +21,12 @@ self.addEventListener('fetch', function(event) {
     if (request.method !== 'GET') return;
     var url = new URL(request.url);
     if (url.origin !== self.location.origin) return;
-    if (url.pathname.indexOf('/api/') === 0) return;
+    if (url.pathname.indexOf('/api/') === 0 || url.pathname.indexOf('/data/') === 0
+        || url.pathname === '/static/app.py') return;
 
     var canCache = url.pathname.indexOf('/static/') === 0
         || url.pathname === '/login'
         || url.pathname === '/manifest.json'
-        || url.pathname.indexOf('/data/') === 0
         || url.pathname.indexOf('/master/') === 0;
 
     event.respondWith(
@@ -31,7 +39,9 @@ self.addEventListener('fetch', function(event) {
             }
             return response;
         }).catch(function() {
-            return caches.match(request);
+            return caches.open(CACHE).then(function(cache) {
+                return cache.match(request);
+            });
         })
     );
 });
