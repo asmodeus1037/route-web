@@ -2869,8 +2869,10 @@ def load_trunks():
     return data if isinstance(data, dict) else {}
 
 def save_trunks(data):
-    _write_json(TRUNK_FILE, data)
-    db.mirror_trunks(data)
+    temporary = TRUNK_FILE + '.tmp'
+    _write_json(temporary, data)
+    os.replace(temporary, TRUNK_FILE)
+    db.mirror_trunks({master: data.get(master, {}) for master in MASTERS})
 
 def trunk_rows(master):
     parts_now()
@@ -2890,7 +2892,7 @@ def change_trunk(master, name, delta):
     parts_now()
     if name not in PARTS_SET:
         return False, 0
-    with _trunk_lock:
+    with data_file_lock('trunks'), _trunk_lock:
         data = load_trunks()
         bag = data.get(master) or {}
         current = int(bag.get(name) or 0)
@@ -2901,6 +2903,12 @@ def change_trunk(master, name, delta):
     if int(delta) < 0 and new_qty < 0:
         notify_trunk_minus(master, name, new_qty)
     return True, new_qty
+
+def save_parts_queue(data):
+    temporary = PARTS_QUEUE_FILE + '.tmp'
+    _write_json(temporary, data)
+    os.replace(temporary, PARTS_QUEUE_FILE)
+
 
 def queue_part_move(master, action, name, qty, uid='', gos='', darks=''):
     price = PARTS_PRICE.get(name, 0)
@@ -2916,14 +2924,14 @@ def queue_part_move(master, action, name, qty, uid='', gos='', darks=''):
         'gos': gos or '',
         'darks': str(darks or ''),
     }
-    with _trunk_lock:
+    with data_file_lock('parts-queue'), _trunk_lock:
         data = _read_json(PARTS_QUEUE_FILE, {'moves': []})
         if not isinstance(data, dict):
             data = {'moves': []}
         data.setdefault('moves', []).append(move)
         data['log'] = (data.get('log') or [])[-1000:]
         data['log'].append(move)
-        _write_json(PARTS_QUEUE_FILE, data)
+        save_parts_queue(data)
     db.mirror_move(move)
 
 def parts_log():
@@ -2932,7 +2940,7 @@ def parts_log():
     return log if isinstance(log, list) else []
 
 def flush_parts_queue():
-    with _trunk_lock:
+    with data_file_lock('parts-queue'), _trunk_lock:
         data = _read_json(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
         moves = list(data.get('moves') or []) if isinstance(data, dict) else []
     if not moves:
@@ -2946,11 +2954,11 @@ def flush_parts_queue():
     values = [[m['time'], m['master'], m['action'], m['name'], m['qty'], m.get('price', 0), m.get('sum', 0), m.get('uid', ''), m.get('gos', ''), m.get('darks', '')] for m in moves]
     ws.append_rows(values, value_input_option='RAW')
     write_trunk_sheet(sheet)
-    with _trunk_lock:
+    with data_file_lock('parts-queue'), _trunk_lock:
         data = _read_json(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
         left = data.get('moves') or []
         data['moves'] = left[len(moves):] if len(left) >= len(moves) else []
-        _write_json(PARTS_QUEUE_FILE, data)
+        save_parts_queue(data)
     logger.info(f"✅ Движение запчастей записано: {len(moves)}")
     return len(moves)
 
@@ -2983,7 +2991,7 @@ def spend_parts(master, items, uid='', gos='', darks=''):
         clean.append((name, qty))
     if not clean:
         return True, ''
-    with _trunk_lock:
+    with data_file_lock('trunks'), _trunk_lock:
         data = load_trunks()
         bag = dict(data.get(master) or {})
         for name, qty in clean:
@@ -3876,8 +3884,9 @@ def api_bike_search():
     query = (request.args.get('q') or '').strip()
     if len(query) < 2:
         return jsonify({'success': False, 'error': 'Введите хотя бы 2 символа'})
-    needle_gos = normalize_gos(query)
-    needle_digits = re.sub(r'\D', '', query)
+    plate_letters = str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX')
+    needle_gos = normalize_gos(query).translate(plate_letters)
+    needle_iot = normalize_gos(normalize_iot(query))
     needle_text = re.sub(r'\s+', '', query).lower()
     try:
         rows = load_bike_rows()
@@ -3900,15 +3909,11 @@ def api_bike_search():
         serial_key = re.sub(r'\s+', '', serial).lower()
         gos_key = normalize_gos(gos)
         iot_key = re.sub(r'\s+', '', normalize_iot(iot)).lower()
-        digit_blob = re.sub(r'\D', '', serial + iot + gos)
-        found = False
-        if needle_gos and needle_gos in gos_key:
-            found = True
-        if needle_text and (needle_text in serial_key or needle_text in iot_key or needle_text in gos_key):
-            found = True
-        if len(needle_digits) >= 2 and needle_digits in digit_blob:
-            found = True
-        if not found:
+        if not (
+            (needle_gos and needle_gos in gos_key.translate(plate_letters))
+            or (needle_iot and needle_iot in normalize_gos(iot_key))
+            or (needle_text and needle_text in serial_key)
+        ):
             continue
         kind = row[kind_i].strip() if len(row) > kind_i else ''
         company = row[company_i].strip() if len(row) > company_i else ''
@@ -5602,6 +5607,10 @@ def admin_panel():
     except Exception:
         load_darks_reference()
     directions = rebucket_admin(cache_data.get('directions') or {})
+    for group in directions.values():
+        for ticket in group['tickets']:
+            if is_power_ticket(ticket):
+                ticket['route_qty'] = ticket_piece_count(ticket)
     darks_people = {}
     for number, info in (darks_ref or {}).items():
         names = ((info or {}).get('curators') or '').strip()
@@ -7029,6 +7038,8 @@ def ticket_piece_count(ticket):
         match = re.search(r'(\d+)\s*шт', text, re.I)
     if not match:
         match = re.search(r'(\d+)\s*акб', text, re.I)
+    if not match and str((ticket or {}).get('plan_qty') or '').strip().isdigit():
+        return max(1, int(ticket['plan_qty']))
     if match:
         return max(1, int(match.group(1)))
     return 1
@@ -7102,28 +7113,40 @@ def master_trunk(name):
     if request.method == 'POST' and request.form.get('action') == 'transfer':
         other = (request.form.get('to') or '').strip()
         part_name = (request.form.get('part') or '').strip()
+        token = request.form.get('transfer_id') or ''
         try:
             qty = int(request.form.get('qty') or 0)
-        except Exception:
+        except ValueError:
             qty = 0
         if other not in MASTERS or other == name:
             error = 'Выберите другого мастера'
-        elif qty <= 0 or part_name not in PARTS_SET:
+        elif qty <= 0 or part_name not in PARTS_SET or not re.fullmatch(r'[0-9a-f]{32}', token):
             error = 'Выберите запчасть и количество'
         else:
-            ok, left = change_trunk(name, part_name, -qty)
-            if not ok:
-                error = f'В багажнике только {left} шт. «{part_name}»'
-            else:
-                change_trunk(other, part_name, qty)
-                queue_part_move(name, 'Отдал ' + other, part_name, qty)
-                queue_part_move(other, 'Получил от ' + name, part_name, qty)
-                notice = f'Отдано {other}: {part_name} × {qty}'
+            with data_file_lock('trunks'), _trunk_lock:
+                data = load_trunks()
+                receipts = data.get('_transfers') or []
+                if token in receipts:
+                    return redirect(url_for('master_trunk', name=name, transferred=1))
+                sender = data.setdefault(name, {})
+                balance = int(sender.get(part_name) or 0)
+                if balance < qty:
+                    error = f'В багажнике только {balance} шт. «{part_name}»'
+                else:
+                    receiver = data.setdefault(other, {})
+                    sender[part_name] = balance - qty
+                    receiver[part_name] = int(receiver.get(part_name) or 0) + qty
+                    data['_transfers'] = (receipts + [token])[-500:]
+                    save_trunks(data)
+            if not error:
+                queue_part_move(name, 'Отдал ' + other, part_name, qty, uid=token)
+                queue_part_move(other, 'Получил от ' + name, part_name, qty, uid=token)
+                return redirect(url_for('master_trunk', name=name, transferred=1))
     elif request.method == 'POST':
         names = request.form.getlist('part')
         qtys = request.form.getlist('qty')
         chosen = set(request.form.getlist('take'))
-        source = (request.form.get('source') or 'ceh').strip()
+        source = (request.form.get('source') or '').strip()
         loaded = []
         plan = []
         for part_name, qty_raw in zip(names, qtys):
@@ -7136,6 +7159,9 @@ def master_trunk(name):
             if qty <= 0:
                 continue
             plan.append((part_name, qty))
+        if source not in ('ceh', 'zelenograd'):
+            error = 'Выберите склад'
+            plan = []
         if source == 'zelenograd':
             stock = load_zelenograd()
             for part_name, qty in plan:
@@ -7181,7 +7207,8 @@ def master_trunk(name):
         zelenograd=zelenograd,
         total_qty=total_qty,
         error=error,
-        notice=notice,
+        notice=notice or ('Запчасть передана' if request.args.get('transferred') == '1' else ''),
+        transfer_id=secrets.token_hex(16),
         now=get_msk_now().strftime('%H:%M:%S'),
     )
 
@@ -7236,6 +7263,35 @@ def api_mark_duplicate():
         return jsonify({'success': False, 'error': text})
     return jsonify({'success': True, 'text': 'Вернул в багажник: ' + text})
 
+def reconcile_trunk(master, names, expected, actual):
+    if master not in MASTERS or not names or not (len(names) == len(expected) == len(actual)):
+        return 'Проверьте список запчастей'
+    try:
+        counts = [(part, int(old), int(new)) for part, old, new in zip(names, expected, actual) if new.strip()]
+    except ValueError:
+        return 'Фактические остатки должны быть целыми числами'
+    if len(set(names)) != len(names) or any(part not in PARTS_SET or new < 0 for part, _, new in counts):
+        return 'Проверьте названия и фактические остатки'
+    changes = []
+    with data_file_lock('trunks'), _trunk_lock:
+        data = load_trunks()
+        bag = data.setdefault(master, {})
+        for part, expected_qty, new in counts:
+            old = int(bag.get(part) or 0)
+            if expected_qty == new or old == new:
+                continue
+            if old != expected_qty:
+                return f'Остаток «{part}» изменился. Обновите страницу и повторите сверку.'
+            changes.append((part, old, new))
+        for part, old, new in changes:
+            bag[part] = new
+        if changes:
+            save_trunks(data)
+    for part, old, new in changes:
+        queue_part_move(master, f'Сверка: {old} → {new}', part, abs(new - old))
+    return ''
+
+
 @app.route('/admin/trunks', methods=['GET', 'POST'])
 @login_required
 def admin_trunks():
@@ -7243,7 +7299,13 @@ def admin_trunks():
         return redirect(url_for('login_page'))
     notice = ''
     error = ''
-    if request.method == 'POST':
+    if request.method == 'POST' and request.form.get('action') == 'reconcile':
+        parts_now()
+        error = reconcile_trunk(request.form.get('master'), request.form.getlist('part'),
+                                request.form.getlist('expected'), request.form.getlist('actual'))
+        if not error:
+            notice = 'Сверка сохранена'
+    elif request.method == 'POST':
         master = (request.form.get('master') or '').strip()
         part_name = (request.form.get('part') or '').strip()
         if request.form.get('save') == '1':
@@ -7320,6 +7382,7 @@ def admin_trunks():
         month_start=month_start.isoformat(),
         today=today.isoformat(),
         catalog=[name for name, price in PARTS],
+        corrections=[move for move in reversed(parts_log()) if (move.get('action') or '').startswith('Сверка:')][:50],
         notice=notice,
         error=error,
         now=get_msk_now().strftime('%H:%M:%S'),
@@ -7327,7 +7390,7 @@ def admin_trunks():
 
 def set_trunk_qty(master, name, qty):
     parts_now()
-    with _trunk_lock:
+    with data_file_lock('trunks'), _trunk_lock:
         data = load_trunks()
         bag = dict(data.get(master) or {})
         old = int(bag.get(name) or 0)
@@ -7454,7 +7517,9 @@ def load_purchase_cart():
     return data if isinstance(data, dict) else {}
 
 def save_purchase_cart(data):
-    _write_json(PURCHASE_CART, data)
+    temporary = PURCHASE_CART + '.tmp'
+    _write_json(temporary, data)
+    os.replace(temporary, PURCHASE_CART)
 
 def purchase_rows_from_csv(text, source):
     import csv
@@ -7559,14 +7624,15 @@ def api_purchase_cart():
         return jsonify({'success': False, 'error': 'Нужно число'})
     if code not in PURCHASE_SOURCES or not article:
         return jsonify({'success': False, 'error': 'Нет такой позиции'})
-    cart = load_purchase_cart()
-    bag = cart.get(code) if isinstance(cart.get(code), dict) else {}
-    if qty <= 0:
-        bag.pop(article, None)
-    else:
-        bag[article] = qty
-    cart[code] = bag
-    save_purchase_cart(cart)
+    with data_file_lock('purchase-cart'):
+        cart = load_purchase_cart()
+        bag = cart.get(code) if isinstance(cart.get(code), dict) else {}
+        if qty <= 0:
+            bag.pop(article, None)
+        else:
+            bag[article] = qty
+        cart[code] = bag
+        save_purchase_cart(cart)
     return jsonify({'success': True, 'cart': cart})
 
 def load_purchase_orders():
@@ -7692,41 +7758,42 @@ def api_purchase_order():
     code = str(data.get('catalog') or '').strip()
     if code not in PURCHASE_TITLES:
         return jsonify({'success': False, 'error': 'Нет такого поставщика'})
-    cart = load_purchase_cart()
-    bag = cart.get(code) if isinstance(cart.get(code), dict) else {}
-    catalog = {item.get('article'): item for item in purchase_catalog_by_id(code).get('items') or []}
-    items = []
-    for article, qty in bag.items():
-        try:
-            count = int(qty or 0)
-        except (TypeError, ValueError):
-            count = 0
-        if count <= 0:
-            continue
-        found = catalog.get(article) or {}
-        items.append({
-            'article': article,
-            'name': found.get('name') or article,
-            'qty': count,
-            'price': found.get('price'),
-        })
-    if not items:
-        return jsonify({'success': False, 'error': 'Корзина пустая'})
-    orders = load_purchase_orders()
-    now = get_msk_now()
-    supplier = PURCHASE_TITLES[code]
-    order = {
-        'id': next_purchase_number(supplier, now.strftime('%d.%m.%Y'), orders),
-        'date': now.strftime('%d.%m.%Y'),
-        'supplier_id': code,
-        'supplier': supplier,
-        'status': 'Заказано',
-        'items': items,
-    }
-    orders.insert(0, order)
-    save_purchase_orders(orders)
-    cart[code] = {}
-    save_purchase_cart(cart)
+    with data_file_lock('purchase-cart'):
+        cart = load_purchase_cart()
+        bag = cart.get(code) if isinstance(cart.get(code), dict) else {}
+        catalog = {item.get('article'): item for item in purchase_catalog_by_id(code).get('items') or []}
+        items = []
+        for article, qty in bag.items():
+            try:
+                count = int(qty or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count <= 0:
+                continue
+            found = catalog.get(article) or {}
+            items.append({
+                'article': article,
+                'name': found.get('name') or article,
+                'qty': count,
+                'price': found.get('price'),
+            })
+        if not items:
+            return jsonify({'success': False, 'error': 'Корзина пустая'})
+        orders = load_purchase_orders()
+        now = get_msk_now()
+        supplier = PURCHASE_TITLES[code]
+        order = {
+            'id': next_purchase_number(supplier, now.strftime('%d.%m.%Y'), orders),
+            'date': now.strftime('%d.%m.%Y'),
+            'supplier_id': code,
+            'supplier': supplier,
+            'status': 'Заказано',
+            'items': items,
+        }
+        orders.insert(0, order)
+        save_purchase_orders(orders)
+        cart[code] = {}
+        save_purchase_cart(cart)
     warning = remember_supply(orders)
     return jsonify({
         'success': True,

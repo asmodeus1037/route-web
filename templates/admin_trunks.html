@@ -66,8 +66,33 @@
         {% else %}
         <p class="lead">Пусто</p>
         {% endfor %}
+        <details>
+            <summary>Сверить фактические остатки</summary>
+            <form method="post">
+                <input type="hidden" name="action" value="reconcile">
+                <input type="hidden" name="master" value="{{ master.name }}">
+                <p class="lead">Укажите остаток только для деталей, которые нужно поправить. Пустое поле оставляет число без изменений.</p>
+                {% for part in catalog %}
+                {% set stock = master.rows|selectattr('name', 'equalto', part)|first|default({}) %}
+                <label class="line">{{ part }} · по учёту {{ stock.qty|default(0) }}
+                    <input type="hidden" name="part" value="{{ part }}">
+                    <input type="hidden" name="expected" value="{{ stock.qty|default(0) }}">
+                    <input type="number" min="0" name="actual" aria-label="Фактически: {{ part }}" placeholder="Фактически">
+                </label>
+                {% endfor %}
+                <button type="submit">Сохранить сверку</button>
+            </form>
+        </details>
     </section>
     {% endfor %}
+    <section class="card">
+        <div class="head"><b>История сверок</b></div>
+        {% for move in corrections %}
+        <div class="line"><span>{{ move.time }} · {{ move.master }} · {{ move.name }}</span><span>{{ move.action }}</span></div>
+        {% else %}
+        <p class="lead">Пока без корректировок.</p>
+        {% endfor %}
+    </section>
     <form class="period" method="get">
         <label>С <input type="date" name="start" value="{{ start }}"></label>
         <label>По <input type="date" name="end" value="{{ end }}"></label>

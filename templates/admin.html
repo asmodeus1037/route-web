@@ -372,7 +372,7 @@
         <h3>Поиск велосипеда</h3>
         <p style="color:#64748b;margin:0 0 12px;">Госномер, номер IoT или серийный номер.</p>
         <div style="display:flex;gap:8px;">
-            <input id="bikeQuery" placeholder="РЕ12 или 370221" oninput="queueBikeSearch()" onkeydown="if (event.key==='Enter') searchBike()">
+            <input id="bikeQuery" placeholder="Госномер или IoT целиком или частично" oninput="queueBikeSearch()" onkeydown="if (event.key==='Enter') searchBike()">
             <button class="btn btn-view" type="button" onclick="searchBike()">Найти</button>
         </div>
         <div id="bikeSearchResult"></div>
@@ -470,6 +470,6 @@
         now: '{{ now }}'
     };
 </script>
-<script src="/static/js/admin.js?v=40"></script>
+<script src="/static/js/admin.js?v=41"></script>
 </body>
 </html>

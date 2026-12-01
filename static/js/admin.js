@@ -805,8 +805,16 @@ function showRoutes() {
         for (var m = 0; m < keys.length; m++) {
             var master = keys[m];
             var tickets = routes[master];
+            var totals = { evacuation: 0, akb: 0, chargers: 0 };
+            tickets.forEach(function(ticket) {
+                if (ticket.status === 'evacuation') totals.evacuation++;
+                if (ticket.type === 'Аккумуляторная батарея') totals.akb += Number(ticket.route_qty) || 1;
+                if (ticket.type === 'Зарядное устройство') totals.chargers += Number(ticket.route_qty) || 1;
+            });
             html += '<div style="margin-bottom:12px;background:#f8fafc;padding:10px;border-radius:8px;">';
-            html += '<div class="route-item"><span class="master-name">👤 ' + master + '</span><span class="count">' + tickets.length + ' заявок</span></div>';
+            html += '<div class="route-item"><span class="master-name">👤 ' + escapeDoc(master) + '</span><span class="count">' + tickets.length + ' заявок</span></div>';
+            html += '<p class="route-totals">Эвакуации: ' + totals.evacuation + ' · АКБ: '
+                + totals.akb + ' · Зарядки: ' + totals.chargers + '</p>';
             var darksGroups = {};
             for (var j = 0; j < tickets.length; j++) {
                 var t = tickets[j];
@@ -817,11 +825,11 @@ function showRoutes() {
             for (var darks in darksGroups) {
                 var group = darksGroups[darks];
                 html += '<div style="margin-left:12px;padding:4px 8px;background:white;border-radius:4px;margin-top:4px;border-left:2px solid #3b82f6;">';
-                html += '<div style="font-size:12px;font-weight:600;">📍 ' + group.address + ' (ДС ' + darks + ')</div>';
+                html += '<div style="font-size:16px;font-weight:600;">📍 ' + escapeDoc(group.address) + ' (ДС ' + escapeDoc(darks) + ')</div>';
                 for (var k = 0; k < group.tickets.length; k++) {
                     var t = group.tickets[k];
                     var hoursDisplay = t.hours_since !== undefined ? t.hours_since.toFixed(1) : '0';
-                    html += '<div style="font-size:11px;color:#475569;padding:1px 0;">' + (t.gos || '-') + ' — ' + (t.desc || '-') + ' (' + hoursDisplay + 'ч)</div>';
+                    html += '<div style="font-size:15px;color:#475569;padding:1px 0;">' + escapeDoc(t.gos || '-') + ' — ' + escapeDoc(t.desc || '-') + ' (' + hoursDisplay + 'ч)</div>';
                 }
                 html += '</div>';
             }
@@ -996,6 +1004,7 @@ function copyText(text, button) {
 }
 
 var bikeSearchTimer = null;
+var bikeSearchRequest = 0;
 function queueBikeSearch() {
     clearTimeout(bikeSearchTimer);
     bikeSearchTimer = setTimeout(searchBike, 250);
@@ -1020,6 +1029,7 @@ function searchBike() {
     var input = document.getElementById('bikeQuery');
     var box = document.getElementById('bikeSearchResult');
     var query = (input.value || '').trim();
+    var requestId = ++bikeSearchRequest;
     if (query.length < 2) {
         box.innerHTML = '';
         return;
@@ -1028,6 +1038,7 @@ function searchBike() {
     fetch('/api/bike_search?q=' + encodeURIComponent(query))
         .then(readApi)
         .then(function(data) {
+            if (requestId !== bikeSearchRequest || input.value.trim() !== query) return;
             if (!data.success) {
                 box.innerHTML = '<p style="color:#b91c1c;">' + (data.error || 'Не найдено') + '</p>';
                 return;
@@ -1054,6 +1065,7 @@ function searchBike() {
             box.innerHTML = html;
         })
         .catch(function(error) {
+            if (requestId !== bikeSearchRequest || input.value.trim() !== query) return;
             box.innerHTML = '<p style="color:#b91c1c;">' + (error.message || 'Нет сети') + '</p>';
         });
 }
@@ -1099,8 +1111,8 @@ function loadActBikePicker() {
     var company = document.getElementById('docCompany').value;
     var darks = document.getElementById('docDarks').value.trim();
     var section = document.getElementById('docPicker');
-    section.hidden = kind !== 'postavka' && kind !== 'vyvoz';
-    var key = kind === 'postavka' ? kind : kind + '|' + company + '|' + darks;
+    section.hidden = kind !== 'vyvoz';
+    var key = kind + '|' + company + '|' + darks;
     if (section.hidden) {
         actPicker.key = '';
         return;
@@ -1109,7 +1121,7 @@ function loadActBikePicker() {
     var state = { key: key, bikes: [], selected: new Set(), message: '' };
     actPicker = state;
     document.getElementById('docBikeQuery').value = '';
-    if (kind === 'vyvoz' && (!company || !darks)) {
+    if (!company || !darks) {
         state.message = 'Выберите компанию и даркстор.';
         renderActBikePicker();
         return;

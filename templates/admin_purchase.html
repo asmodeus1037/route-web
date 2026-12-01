@@ -88,6 +88,9 @@ var catalogs = {{ catalogs|tojson }};
 var cart = {{ cart|tojson }};
 var active = (catalogs[0] && catalogs[0].id) || '';
 var section = 'Все';
+var cartSaves = Promise.resolve();
+var unsaved = new Map();
+var savingOrder = false;
 
 function esc(value) {
     return String(value || '').replace(/[&<>"']/g, function(ch) {
@@ -212,14 +215,20 @@ function orderText() {
 function saveOrder() {
     var text = orderText();
     if (!text) { alert('Корзина пустая'); return; }
-    fetch('/api/purchase_order', {
+    if (savingOrder) return;
+    savingOrder = true;
+    var catalog = active;
+    cartSaves.then(function() {
+        if (Array.from(unsaved.values()).some(function(item) { return item.catalog === catalog; })) throw new Error('В корзине есть несохранённые изменения. Повторите ввод количества.');
+        return fetch('/api/purchase_order', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({catalog: active})
+        body: JSON.stringify({catalog: catalog})
+        });
     }).then(function(response) { return response.json(); }).then(function(data) {
         if (!data.success) { alert(data.error || 'Не записалось'); return; }
-        cart = data.cart || {};
+        cart[catalog] = (data.cart || {})[catalog] || {};
         renderBoard();
         renderCart();
         var message = 'Заказ ' + data.order.id + ' сохранён';
@@ -235,7 +244,10 @@ function saveOrder() {
         }
         fallbackCopy(data.text || text);
         alert(message);
-    }).catch(function() { alert('Нет сети'); });
+    }).catch(function(error) { alert(error.message || 'Нет сети'); }).finally(function() {
+        savingOrder = false;
+        renderBoard();
+    });
 }
 function copyOrder() {
     var text = orderText();
@@ -256,6 +268,7 @@ function fallbackCopy(text) {
     alert('Заказ скопирован');
 }
 function nudge(node, delta) {
+    if (savingOrder) return;
     var card = node.closest('[data-article]');
     var article = card.getAttribute('data-article');
     var input = card.querySelector('input');
@@ -269,36 +282,33 @@ function nudge(node, delta) {
     setQty(article, qty);
 }
 function setQty(article, qty) {
-    fetch('/api/purchase_cart', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({catalog: active, article: article, qty: qty})
-    }).then(function(response) { return response.json(); }).then(function(data) {
-        if (!data.success) { alert(data.error || 'Не записалось'); return; }
-        cart = data.cart || {};
-        renderCart();
-    }).catch(function() { alert('Нет сети'); });
-}
-function clearCart() {
-    var mine = bag();
-    var articles = Object.keys(mine);
-    if (!articles.length) return;
-    var next = articles.slice();
-    function step() {
-        var article = next.shift();
-        if (!article) { renderBoard(); renderCart(); return; }
-        fetch('/api/purchase_cart', {
+    var catalog = active;
+    var mine = cart[catalog] || (cart[catalog] = {});
+    if (qty) mine[article] = qty;
+    else delete mine[article];
+    renderCart();
+    var key = JSON.stringify([catalog, article]);
+    var update = {catalog: catalog, article: article, qty: qty};
+    unsaved.set(key, update);
+    cartSaves = cartSaves.then(function() {
+        if (unsaved.get(key) !== update) return;
+        return fetch('/api/purchase_cart', {
             method: 'POST',
             credentials: 'same-origin',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({catalog: active, article: article, qty: 0})
+            body: JSON.stringify(update)
         }).then(function(response) { return response.json(); }).then(function(data) {
-            if (data.success) cart = data.cart || {};
-            step();
+            if (!data.success) throw new Error(data.error || 'Не записалось');
+            if (unsaved.get(key) === update) unsaved.delete(key);
+        }).catch(function(error) {
+            if (unsaved.get(key) === update) alert(error.message || 'Нет сети');
         });
-    }
-    step();
+    });
+}
+function clearCart() {
+    if (savingOrder) return;
+    Object.keys(bag()).forEach(function(article) { setQty(article, 0); });
+    renderBoard();
 }
 function renderAll() {
     renderTabs();

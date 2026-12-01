@@ -87,6 +87,9 @@
             font-weight: 800;
             min-height: 36px;
         }
+        .btn-transfer, #cancelTransfer { font: inherit; padding: 6px 10px; cursor: pointer; }
+        #transferDialog { border: 0; border-radius: 14px; width: min(460px, 94vw); }
+        #transferDialog::backdrop { background: #0f172a80; }
     </style>
 </head>
 <body data-master="{{ name }}" data-page="trunk">
@@ -99,7 +102,9 @@
     <div class="trunk-card">
         <strong>Сейчас лежит у меня</strong>
         {% for part in stock %}
-        <div class="stock"><span>{{ part.name }}</span><b>{{ part.qty }} шт</b></div>
+        <div class="stock"><span>{{ part.name }}</span><b>{{ part.qty }} шт</b>
+            <button type="button" class="btn-transfer" data-part="{{ part.name }}" data-count="{{ part.qty }}">Передать</button>
+        </div>
         {% else %}
         <p class="muted">Пока пусто.</p>
         {% endfor %}
@@ -108,7 +113,7 @@
     <form class="trunk-card" id="loadForm" method="post">
         <strong>Взять со склада</strong>
         <p class="muted">Выберите, откуда забирать. Цех пока без ограничения. Со склада Зеленоград спишется столько, сколько там есть.</p>
-        <label class="stock"><span><input type="radio" name="source" value="ceh" checked> Цех-Склад</span></label>
+        <label class="stock"><span><input type="radio" name="source" value="ceh" required> Цех-Склад</span></label>
         <label class="stock"><span><input type="radio" name="source" value="zelenograd"> Склад Зеленоград</span></label>
         {% if zelenograd %}
         <p class="muted">Сейчас в Зеленограде: {% for item in zelenograd %}{{ item.name }} {{ item.qty }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
@@ -120,24 +125,42 @@
         <button class="load-btn" type="submit">Загрузить багажник</button>
     </form>
 
-    <form class="trunk-card" method="post">
-        <strong>Отдать другому мастеру</strong>
+    <dialog id="transferDialog">
+    <form class="trunk-card" id="transferForm" method="post">
+        <strong id="transferPart"></strong>
         <p class="muted">Спишется у вас и появится у него. Больше, чем лежит в багажнике, отдать нельзя.</p>
         <input type="hidden" name="action" value="transfer">
         <select name="to" required style="width:100%;height:48px;margin-top:10px;border-radius:12px;font:inherit;">
             <option value="">Кому</option>
             {% for master in masters %}<option value="{{ master }}">{{ master }}</option>{% endfor %}
         </select>
-        <select name="part" required style="width:100%;height:48px;margin-top:8px;border-radius:12px;font:inherit;">
-            <option value="">Запчасть</option>
-            {% for part in stock %}<option value="{{ part.name }}">{{ part.name }} · {{ part.qty }} шт</option>{% endfor %}
-        </select>
+        <input type="hidden" name="part">
+        <input type="hidden" name="transfer_id" value="{{ transfer_id }}">
         <input name="qty" type="number" min="1" value="1" required style="width:100%;height:48px;margin-top:8px;border-radius:12px;font:inherit;padding:0 12px;">
         <button class="load-btn" type="submit">Передать</button>
+        <button type="button" id="cancelTransfer">Отмена</button>
     </form>
+    </dialog>
     <nav class="dock"></nav>
     <script src="/static/js/master.js?v=26"></script>
     <script>
+        var dialog = document.getElementById('transferDialog');
+        var transferForm = document.getElementById('transferForm');
+        document.querySelectorAll('.btn-transfer').forEach(function(button) {
+            button.addEventListener('click', function() {
+                transferForm.reset();
+                transferForm.elements.part.value = button.dataset.part;
+                transferForm.elements.qty.max = button.dataset.count;
+                document.getElementById('transferPart').textContent = button.dataset.part;
+                dialog.showModal();
+            });
+        });
+        document.getElementById('cancelTransfer').addEventListener('click', function() { dialog.close(); });
+        transferForm.addEventListener('submit', function(event) {
+            var submit = transferForm.querySelector('button[type="submit"]');
+            if (submit.disabled) event.preventDefault();
+            submit.disabled = true;
+        });
         var catalog = {{ parts|map(attribute='name')|list|tojson }};
         var picker = document.getElementById('picker');
         var chosen = document.getElementById('chosen');
