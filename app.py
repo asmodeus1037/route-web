@@ -5152,6 +5152,7 @@ def format_lease_act(doc, tables):
     from docx.shared import Pt
 
     section = doc.sections[0]
+    section.left_margin = section.right_margin = Pt(48)
     width = section.page_width - section.left_margin - section.right_margin
     for paragraph in doc.paragraphs:
         if paragraph.text.startswith('г. Москва\t'):
@@ -5163,7 +5164,7 @@ def format_lease_act(doc, tables):
             break
 
     for table in tables:
-        shares = (6, 35, 16, 19, 24) if len(table.columns) == 5 else (6, 32, 14, 17, 14, 17)
+        shares = (5, 27, 22, 13, 15, 18) if len(table.columns) == 6 else (5, 25, 21, 12, 13, 12, 12)
         table.autofit = False
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         borders = OxmlElement('w:tblBorders')
@@ -5173,6 +5174,10 @@ def format_lease_act(doc, tables):
                 border.set(qn('w:' + key), value)
             borders.append(border)
         properties = table._tbl.tblPr
+        table_width = properties.find(qn('w:tblW'))
+        if table_width is not None:
+            table_width.set(qn('w:type'), 'dxa')
+            table_width.set(qn('w:w'), str(round(width / 635)))
         for old in properties.findall(qn('w:tblBorders')):
             properties.remove(old)
         properties.insert_element_before(borders, 'w:shd', 'w:tblLayout', 'w:tblCellMar', 'w:tblLook')
@@ -5190,7 +5195,7 @@ def format_lease_act(doc, tables):
                 old_borders = cell_props.find(qn('w:tcBorders'))
                 if old_borders is not None:
                     cell_props.remove(old_borders)
-                if index and number in (0, 2, 3):
+                if index and number in (0, 2, 3, 4):
                     cell_props.append(OxmlElement('w:noWrap'))
                 for paragraph in cell.paragraphs:
                     paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT if index and number == 1 else WD_ALIGN_PARAGRAPH.CENTER
@@ -5205,7 +5210,7 @@ def format_lease_act(doc, tables):
                     props.insert_element_before(wrap, 'w:spacing', 'w:ind', 'w:jc')
                     for run in paragraph.runs:
                         run.font.name = 'Arial'
-                        run.font.size = Pt(9 if index == 0 else 10)
+                        run.font.size = Pt(8 if index == 0 else (9 if number == 2 else 10))
 
 
 def build_lease_act(kind, company, date, address, take, give, akb_count):
@@ -5225,12 +5230,18 @@ def build_lease_act(kind, company, date, address, take, give, akb_count):
     for table, bikes in zip(doc.tables, (take, give) if kind == 'zamena' else (take,)):
         for number, bike in enumerate(bikes, start=1):
             write_bike_row(table, [
-                number, bike_name.replace('\n', ' '), bike.get('gos') or '—', bike.get('iot') or '—',
-                '', *([''] if kind == 'zamena' else []),
+                number, bike_name.replace('\n', ' '), bike.get('frame') or '—',
+                bike.get('gos') or '—', bike.get('iot') or '—',
+                *([''] if kind == 'zamena' else []), 'БУ',
             ])
         if kind != 'zamena':
             for number in range(len(bikes) + 1, len(bikes) + akb_count + 1):
-                write_bike_row(table, [number, akb_name, '—', '—', ''])
+                write_bike_row(table, [number, akb_name, '—', '—', '—', 'БУ'])
+    if kind in ('postavka', 'vyvoz'):
+        for paragraph in doc.paragraphs:
+            if re.match(r'^2[.)]\s*Подписывая', paragraph.text.strip()):
+                paragraph.paragraph_format.page_break_before = True
+                break
     format_lease_act(doc, doc.tables[:2 if kind == 'zamena' else 1])
     buffer = BytesIO()
     doc.save(buffer)

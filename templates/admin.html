@@ -99,7 +99,7 @@
             .assign-all-bar select, .assign-all-bar .btn { width: 100%; min-height: 44px; font-size: 16px !important; }
         }
     </style>
-    <link rel="stylesheet" href="/static/css/admin-contrast.css?v=2">
+    <link rel="stylesheet" href="/static/css/admin-contrast.css?v=3">
 </head>
 <body>
 <div class="container" id="appContainer">
@@ -385,32 +385,44 @@
         <button class="close-btn" onclick="closeDocs()">×</button>
         <h3>Документ</h3>
         <div class="create-form">
-            <label>Тип</label>
-            <select id="docKind" onchange="toggleDocKind()">
+            <div class="doc-fields">
+                    <div>
+                    <label for="docKind">Тип</label>
+                    <select id="docKind" onchange="toggleDocKind()">
                 <option value="postavka">Поставка</option>
                 <option value="vyvoz">Вывоз</option>
                 <option value="zamena">Замена</option>
                 <option value="sverka">Сверка</option>
-            </select>
-            <label>Компания</label>
-            <select id="docCompany">
+                    </select>
+                </div>
+                <div>
+                    <label for="docCompany">Компания</label>
+                    <select id="docCompany">
                 <option value="">Выберите компанию</option>
                 <option value="Vanta">Vanta</option>
                 <option value="ВелоСтеп">ВелоСтеп</option>
-            </select>
-            <label>Дата</label>
-            <input id="docDate" placeholder="14.10.2026">
-            <label>Адрес</label>
-            <input id="docAddress" placeholder="Начните вводить адрес, номер дарка подставится" autocomplete="off" oninput="filterDocAddress()">
-            <div id="docAddressList" class="address-list"></div>
-            <label>Номер даркстора</label>
-            <input id="docDarks" placeholder="4824">
+                    </select>
+                </div>
+                <div>
+                    <label for="docDate">Дата</label>
+                    <input id="docDate" placeholder="14.10.2026">
+                </div>
+                <div class="doc-address-field">
+                    <label for="docAddress">Адрес</label>
+                    <input id="docAddress" placeholder="Начните вводить адрес, номер дарка подставится" autocomplete="off" oninput="filterDocAddress()">
+                    <div id="docAddressList" class="address-list"></div>
+                </div>
+                <div>
+                    <label for="docDarks">Номер даркстора</label>
+                    <input id="docDarks" placeholder="4824">
+                </div>
+            </div>
             <div id="docFullBox">
-                <label><input id="docFull" type="checkbox" checked onchange="toggleDocKind()"> Комплект полный, по 2 АКБ на велосипед</label>
+                <label class="doc-checkbox"><input id="docFull" type="checkbox" checked onchange="toggleDocKind()"> <span>Комплект полный, по 2 АКБ на велосипед</span></label>
                 <input id="docAkb" type="number" min="0" placeholder="Сколько АКБ указать" style="display:none;margin-top:8px;">
             </div>
             <div id="docOneList">
-                <label>Велосипеды</label>
+                <label for="docLines">Велосипеды</label>
                 <div class="doc-add">
                     <textarea id="docLines" rows="3" placeholder="324822310020083 РЕ315Р 25-0160&#10;или только 0160"></textarea>
                     <button class="btn btn-view" type="button" onclick="addDocBikes('one')">Добавить</button>
@@ -418,13 +430,13 @@
                 <div id="docBikeList"></div>
             </div>
             <div id="docTwoLists" style="display:none;">
-                <label>Забрали</label>
+                <label for="docTake">Забрали</label>
                 <div class="doc-add">
                     <textarea id="docTake" rows="3" placeholder="0160 или строка целиком"></textarea>
                     <button class="btn btn-view" type="button" onclick="addDocBikes('take')">Добавить</button>
                 </div>
                 <div id="docTakeList"></div>
-                <label>Поставили</label>
+                <label for="docGive">Поставили</label>
                 <div class="doc-add">
                     <textarea id="docGive" rows="3" placeholder="0160 или строка целиком"></textarea>
                     <button class="btn btn-view" type="button" onclick="addDocBikes('give')">Добавить</button>
