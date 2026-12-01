@@ -2097,7 +2097,10 @@ def add_to_queue(task):
         queue_data = _load_queue()
         uid = task.get('uid')
         task['qid'] = f"{time.time():.6f}-{uid}"
-        queue_data['tasks'] = [t for t in queue_data.get('tasks', []) if t.get('uid') != uid]
+        queue_data['tasks'] = [
+            t for t in queue_data.get('tasks', [])
+            if t.get('uid') != uid or (t.get('data') or {}).get('evacuation_delivery')
+        ]
         queue_data['tasks'].append(task)
         _save_queue(queue_data)
     db.mirror_event(task)
@@ -2178,7 +2181,11 @@ def apply_queue_to_sheets(tasks):
     buckets = {'Заявки': [], 'Заявки бот': []}
     for task in tasks:
         source = task.get('source')
+        if source == 'Импорт М4':
+            continue
         if source not in buckets:
+            skipped.add(task['qid'])
+            logger.warning('Неизвестный лист заявки %s: %s', task.get('uid'), source)
             continue
         updates = buckets[source]
         uid = task.get('uid')
@@ -2288,18 +2295,15 @@ def apply_queue_to_sheets(tasks):
             import_updates.append({'range': f'M{row_idx}', 'values': [[sheet_note]]})
         if clear_master:
             import_updates.append({'range': f'N{row_idx}', 'values': [['']]})
-    written = 0
-    sheet_client = get_sheet_client()
-    for sheet_name, sheet_updates in buckets.items():
-        if not sheet_updates:
-            continue
-        sheet_client.worksheet(sheet_name).batch_update(sheet_updates)
-        written += len(sheet_updates)
-        logger.info(f"✅ Очередь записана в {sheet_name}: {len(sheet_updates)} ячеек")
-    if import_updates:
-        get_sheet_client().worksheet('Импорт М4').batch_update(import_updates)
-        written += len(import_updates)
-        logger.info(f"✅ Очередь записана в Импорт М4: {len(import_updates)} ячеек")
+    buckets['Импорт М4'] = import_updates
+    ranges = [
+        {'range': f"'{sheet_name}'!{update['range']}", 'values': update['values']}
+        for sheet_name, updates in buckets.items()
+        for update in updates
+    ]
+    if ranges:
+        get_sheet_client().values_batch_update({'valueInputOption': 'RAW', 'data': ranges})
+        logger.info('Очередь записана в Google: %s диапазонов', len(ranges))
     return skipped
 
 def append_master_history(master, action, data):
@@ -3085,6 +3089,10 @@ def set_queue_note(error):
     with data_file_lock('queue'):
         data = _load_queue()
         data['last_error'] = str(error or '')
+        if is_quota_error(error):
+            attempts = min(int(data.get('quota_attempts') or 0) + 1, 4)
+            data['quota_attempts'] = attempts
+            data['retry_at'] = time.time() + min(60 * 2 ** (attempts - 1), 300) + random.random()
         data['last_error_at'] = get_msk_now().strftime('%d.%m.%Y %H:%M') if error else ''
         _save_queue(data)
 
@@ -3104,6 +3112,41 @@ def flush_queue():
         return flush_queue_locked()
 
 
+def update_delivery_task(qid, **updates):
+    with data_file_lock('queue'):
+        queue_data = _load_queue()
+        for task in queue_data['tasks']:
+            if task.get('qid') == qid:
+                task.update(updates)
+                _save_queue(queue_data)
+                break
+
+
+def deliver_queued_evacuations(tasks):
+    blocked = set()
+    attempted = 0
+    for task in tasks:
+        uid = task.get('uid')
+        data = task.get('data') or {}
+        if uid in blocked or not data.get('evacuation_delivery'):
+            continue
+        if attempted >= 2 or time.time() < (task.get('delivery_retry_at') or 0):
+            blocked.add(uid)
+            continue
+        attempted += 1
+        try:
+            with data_file_lock('replacement'):
+                mark_swap_done(uid)
+                write_evacuation_to_sheet(task)
+        except Exception as exc:
+            update_delivery_task(task['qid'], delivery_error=str(exc)[:240],
+                                 delivery_retry_at=time.time() + 60)
+            if is_quota_error(exc):
+                raise
+            blocked.add(uid)
+    return blocked
+
+
 def flush_queue_locked():
     if not flush_lock.acquire(blocking=False):
         return 0
@@ -3112,7 +3155,7 @@ def flush_queue_locked():
             with data_file_lock('queue'):
                 queue_data = _load_queue()
                 tasks = list(queue_data.get('tasks') or [])
-                if not tasks:
+                if not tasks or time.time() < (queue_data.get('retry_at') or 0):
                     return 0
                 for i, task in enumerate(tasks):
                     if not task.get('qid'):
@@ -3120,7 +3163,10 @@ def flush_queue_locked():
                 _save_queue(queue_data)
                 taken = [dict(task) for task in tasks]
                 taken_ids = {task['qid'] for task in taken}
-            skipped = apply_queue_to_sheets(taken) or set()
+            blocked = deliver_queued_evacuations(taken)
+            ready = [task for task in taken if task.get('uid') not in blocked]
+            skipped = {task['qid'] for task in taken if task.get('uid') in blocked}
+            skipped.update(apply_queue_to_sheets(ready))
             report_tasks = []
             for task in taken:
                 if task.get('qid') in skipped:
@@ -3150,6 +3196,8 @@ def flush_queue_locked():
                 queue_data['last_sync'] = get_msk_now().strftime('%Y-%m-%d %H:%M:%S')
                 queue_data['last_error'] = ''
                 queue_data['last_error_at'] = ''
+                queue_data.pop('retry_at', None)
+                queue_data.pop('quota_attempts', None)
                 _save_queue(queue_data)
             logger.info(f"✅ Очередь записана и очищена: {len(taken)}, новых строк отчёта: {len(fresh)}")
             return len(fresh)
@@ -6364,11 +6412,15 @@ def pending_delivery_rows():
             continue
         data = task.get('data') or {}
         rows.append({
-            'kind': 'Заявка',
+            'kind': 'Эвакуация' if data.get('evacuation_delivery') else 'Заявка',
             'master': data.get('master') or '',
             'uid': task.get('uid') or '',
             'what': report_label(task),
-            'note': data.get('parts') or data.get('reason') or data.get('detail') or '',
+            'note': task.get('delivery_error') or data.get('parts') or data.get('reason') or data.get('detail') or '',
+            'bikes': [
+                ' / '.join(str(data[key].get(field) or '—') for field in ('serial', 'gos', 'iot'))
+                for key in ('old_data', 'new_data') if data.get('evacuation_delivery')
+            ],
         })
     for row in pending_shift_items():
         item = row.get('item') or {}
@@ -6397,7 +6449,7 @@ def admin_pending():
         try:
             flush_queue()
             retry_pending_shifts()
-            notice = 'Проверил таблицу. Что уже было записано, второй раз не отправил.'
+            notice = 'Оставшиеся операции показаны ниже. Сайт продолжит отправку автоматически.'
         except Exception as exc:
             error = 'Google не принял: ' + str(exc)[:240]
     rows, last_error, last_at = pending_delivery_rows()
@@ -7967,15 +8019,17 @@ def swap_already_done(uid):
 
 
 def mark_swap_done(uid):
-    data = read_cache(SWAP_DONE_FILE) or {}
-    done = list(data.get('uids') or [])
-    key = str(uid)
-    if key not in done:
+    with data_file_lock('swap-receipt'):
+        data = read_cache(SWAP_DONE_FILE) or {}
+        done = list(data.get('uids') or [])
+        key = str(uid)
+        if key in done:
+            return
         done.append(key)
-    temporary = SWAP_DONE_FILE + '.tmp'
-    if not write_cache(temporary, {'uids': done[-2000:]}):
-        raise OSError('Не удалось сохранить подтверждение замены')
-    os.replace(get_cache_path(temporary), get_cache_path(SWAP_DONE_FILE))
+        temporary = SWAP_DONE_FILE + '.tmp'
+        if not write_cache(temporary, {'uids': done[-2000:]}):
+            raise OSError('Не удалось сохранить подтверждение замены')
+        os.replace(get_cache_path(temporary), get_cache_path(SWAP_DONE_FILE))
 
 
 def existing_swap_row(sheet, uid, column):
@@ -7993,7 +8047,8 @@ def last_swap_row(sheet, columns):
                 if any(str(cell).strip() for cell in row)), default=1)
 
 
-def append_bike_swap(address, darks_number, old_data, new_data, master='', uid='', kind='Эвакуация'):
+def append_bike_swap(address, darks_number, old_data, new_data, master='', uid='', kind='Эвакуация',
+                     require_delivery=False):
     try:
         book = get_gspread_client().open_by_key(REPLACEMENT_BOOK_ID)
     except Exception as e:
@@ -8044,13 +8099,13 @@ def append_bike_swap(address, darks_number, old_data, new_data, master='', uid='
         taken_cell = (old_data or {}).get('serial', '') if taken_key and taken_key in known else 'Не найден в базе'
         given_cell = (new_data or {}).get('serial', '') if given_key and given_key in known else 'Не найден в базе'
         mark = 'Применить' if taken_cell != 'Не найден в базе' and given_cell != 'Не найден в базе' else 'Ждет уточнения'
-        sheet.update(
-            f'K{target}:L{target}',
-            [[taken_cell, given_cell]],
-            value_input_option='USER_ENTERED',
-        )
-        sheet.update(f'Q{target}', [[mark]], value_input_option='USER_ENTERED')
+        sheet.batch_update([
+            {'range': f'K{target}:L{target}', 'values': [[taken_cell, given_cell]]},
+            {'range': f'Q{target}', 'values': [[mark]]},
+        ], value_input_option='USER_ENTERED')
     except Exception as exc:
+        if require_delivery:
+            raise
         logger.warning(f'Серийные номера или «Применить» в строку {target} не встали: {exc}')
     logger.info(f"✅ Замена записана в «{sheet.title}», строка {target}, даркстор {darks_number}")
     db.mirror_replacement({
@@ -8177,7 +8232,7 @@ def api_get_bike_data():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
-def export_removal_reason(old_data, reason):
+def export_removal_reason(old_data, reason, date=None):
     """Причина эвакуации в лист «Общее», столбец J. Сначала IoT и госномер, иначе только IoT."""
     try:
         book = get_gspread_client().open_by_key('1BoZ7GFmL2q56bjqt1CFVV_PeqnKVaeb3anTJkf0s6xA')
@@ -8192,10 +8247,14 @@ def export_removal_reason(old_data, reason):
                 sheet = item
                 break
         if sheet is None:
+            if date:
+                raise RuntimeError('Лист «Общее» не найден')
             logger.warning('Лист «Общее» не найден')
             return
         rows = sheet.get('A:J')
         if len(rows) < 2:
+            if date:
+                raise RuntimeError('Лист «Общее» пустой')
             logger.warning('Лист «Общее» пустой')
             return
         header = [str(cell or '').lower() for cell in rows[0]]
@@ -8206,6 +8265,8 @@ def export_removal_reason(old_data, reason):
 
         iot_cols = columns(['iot', 'айот', 'иот'])
         gos_cols = columns(['гос'])
+        if date and (not iot_cols or not gos_cols):
+            raise RuntimeError('В «Общее» не найдены колонки IoT и госномера')
         width = max(len(row) for row in rows)
         if not iot_cols:
             iot_cols = list(range(width))
@@ -8221,9 +8282,12 @@ def export_removal_reason(old_data, reason):
                     continue
                 raw = row[index]
                 if kind == 'iot':
-                    if iot_key and normalize_iot(raw).lower() == iot_key:
+                    cell_iot = normalize_iot(raw)
+                    if date:
+                        cell_iot = ensure_iot_prefix(cell_iot)
+                    if iot_key and cell_iot == iot_key:
                         return True
-                    if iot_tail_key and len(iot_tail_key) >= 3 and iot_tail(raw) == iot_tail_key:
+                    if not date and iot_tail_key and len(iot_tail_key) >= 3 and iot_tail(raw) == iot_tail_key:
                         return True
                 elif gos_key and normalize_gos(raw) == gos_key:
                     return True
@@ -8240,30 +8304,60 @@ def export_removal_reason(old_data, reason):
             if has_iot and only_iot is None:
                 only_iot = index
         target = both or only_iot
+        if date:
+            matches = [
+                index for index, row in enumerate(rows[1:], start=2)
+                if cell_match(row, iot_cols, 'iot') and cell_match(row, gos_cols, 'gos')
+            ]
+            if len(matches) != 1:
+                raise RuntimeError('В «Общее» нужен один велосипед с таким IoT и госномером')
+            target = matches[0]
         if not target:
             logger.warning(f'Велосипед не найден в «Общее»: IoT {iot_key or "-"}, гос {gos_key or "-"}')
             return
         text = (reason or '').strip() or 'Эвакуация'
-        date = get_msk_now().strftime('%d.%m.%Y')
-        line = f'{date} {text}'
+        line_date = date or get_msk_now().strftime('%d.%m.%Y')
+        line = f'{line_date} {text}'
         current_row = rows[target - 1] if 0 < target <= len(rows) else []
         current = _sheet_cell(current_row, 9)
         if current and line not in current:
             line = current + '\n' + line
         elif current and line in current:
             line = current
-        sheet.update(values=[[line]], range_name=f'J{target}', value_input_option='USER_ENTERED')
+        if line != current:
+            sheet.update(values=[[line]], range_name=f'J{target}', value_input_option='USER_ENTERED')
         how = 'IoT и госномер' if both else 'только IoT'
         logger.info(f'Причина эвакуации записана в «Общее», строка {target}, поиск: {how}')
     except Exception as e:
+        if date:
+            raise
         logger.error(f'Не записал причину эвакуации: {e}')
 
-def write_evacuation_to_sheet(uid, master_name, darks_number, address, old_data, new_data, reason=''):
+def write_evacuation_to_sheet(task):
+    data = task['data']
+    uid = task['uid']
+    master = data['master']
+    darks = data['darks_number']
+    address = data['address']
+    old_data = dict(data['old_data'])
+    new_data = dict(data['new_data'])
     for bike in (old_data, new_data):
         bike['iot'] = ensure_iot_prefix(bike.get('iot'))
-    append_bike_swap(address, darks_number, old_data, new_data, master_name, uid, 'Эвакуация')
-    write_swap_report(uid, master_name, darks_number, address, old_data, new_data, 'Эвакуация')
-    export_removal_reason(old_data, reason)
+
+    completed = set(task.get('delivery_steps') or [])
+    steps = (
+        ('reason', lambda: export_removal_reason(old_data, data['reason'], date=data['date'])),
+        ('inventory', lambda: append_bike_swap(address, darks, old_data, new_data, master,
+                                              uid, 'Эвакуация', require_delivery=True)),
+        ('report', lambda: write_swap_report(uid, master, darks, address, old_data, new_data, 'Эвакуация')),
+    )
+    for name, write in steps:
+        if name in completed:
+            continue
+        write()
+        completed.add(name)
+        update_delivery_task(task['qid'], delivery_steps=sorted(completed),
+                             delivery_error='', delivery_retry_at=0)
 
 
 def close_replacement(uid, master, darks, event, note, details=None):
@@ -8277,6 +8371,11 @@ def close_replacement(uid, master, darks, event, note, details=None):
     update_ticket_in_admin_cache(uid, 'done', note, '✅ Выполнено')
     remove_ticket_from_master_cache(master, uid)
     mark_swap_done(uid)
+
+
+def notify_evacuation_accepted(darks_number, label, uid, master_name):
+    notify_dark_event(darks_number, f'✅ {label} заменен и готов к эксплуатации', uid, 'replaced')
+    maybe_ask_rating(darks_number, master_name)
 
 
 @app.route('/master/evacuation/replace', methods=['POST'])
@@ -8294,23 +8393,45 @@ def master_evacuation_replace():
         
         if not uid or not master_name or not darks_number:
             return jsonify({'success': False, 'error': 'Недостаточно данных'}), 400
+        if session.get('master_name') != master_name:
+            return jsonify({'success': False, 'error': 'Доступ запрещён'}), 403
         
         if not old_data.get('serial') or not old_data.get('gos') or not old_data.get('iot'):
             return jsonify({'success': False, 'error': 'Заполните все поля СТАРОГО велосипеда'}), 400
         
         if not new_data.get('serial') or not new_data.get('gos') or not new_data.get('iot'):
             return jsonify({'success': False, 'error': 'Заполните все поля НОВОГО велосипеда'}), 400
-        with data_file_lock('replacement'):
+        with data_file_lock('evacuation-accept'):
             if swap_already_done(uid):
-                return jsonify({'success': True, 'message': 'Замена уже отправлена'})
+                return jsonify({'success': True, 'message': 'Замена уже принята'})
             ticket = find_cached_ticket(uid) or {}
-            reason = evacuation_reason(ticket)
-            write_evacuation_to_sheet(uid, master_name, darks_number, address, old_data, new_data, reason)
-            close_replacement(uid, master_name, darks_number, 'evacuation_and_replace',
-                              'Заменен при эвакуации', {'old_data': old_data, 'new_data': new_data})
+            queued = any(
+                task.get('uid') == uid and (task.get('data') or {}).get('evacuation_delivery')
+                for task in read_queue().get('tasks', [])
+            )
+            if not queued:
+                add_to_queue({
+                    'uid': uid,
+                    'source': ticket.get('source') or source_of(uid),
+                    'type': 'evacuation_and_replace',
+                    'data': {
+                        'evacuation_delivery': True,
+                        'master': master_name,
+                        'darks_number': darks_number,
+                        'address': ticket.get('address') or address,
+                        'old_data': old_data,
+                        'new_data': new_data,
+                        'reason': evacuation_reason(ticket),
+                        'date': get_msk_now().strftime('%d.%m.%Y'),
+                    },
+                })
+            update_ticket_in_admin_cache(uid, 'done', 'Заменен при эвакуации', '✅ Выполнено')
+            remove_ticket_from_master_cache(master_name, uid)
+            mark_swap_done(uid)
 
-        notify_dark_event(darks_number, f'✅ {old_data.get("gos") or ticket_label(ticket)} заменен и готов к эксплуатации', uid, 'replaced')
-        maybe_ask_rating(darks_number, master_name)
+        threading.Thread(target=notify_evacuation_accepted,
+                         args=(darks_number, old_data.get('gos') or ticket_label(ticket), uid, master_name),
+                         daemon=True).start()
         try:
             remember_operation({
                 'id': uid,
@@ -8330,7 +8451,7 @@ def master_evacuation_replace():
         except Exception as exc:
             logger.warning(f'Уведомление о замене не сохранилось: {exc}')
         
-        return jsonify({'success': True, 'message': 'Эвакуация выполнена'})
+        return jsonify({'success': True, 'message': 'Эвакуация принята в очередь'})
 
     except Exception as e:
         logger.error(f"Ошибка эвакуации: {e}")
