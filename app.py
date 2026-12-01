@@ -2302,7 +2302,7 @@ def apply_queue_to_sheets(tasks):
         for update in updates
     ]
     if ranges:
-        get_sheet_client().values_batch_update({'valueInputOption': 'RAW', 'data': ranges})
+        get_sheet_client().values_batch_update(body={'valueInputOption': 'RAW', 'data': ranges})
         logger.info('Очередь записана в Google: %s диапазонов', len(ranges))
     return skipped
 
