@@ -99,7 +99,7 @@
             .assign-all-bar select, .assign-all-bar .btn { width: 100%; min-height: 44px; font-size: 16px !important; }
         }
     </style>
-    <link rel="stylesheet" href="/static/css/admin-contrast.css?v=3">
+    <link rel="stylesheet" href="/static/css/admin-contrast.css?v=4">
 </head>
 <body>
 <div class="container" id="appContainer">
@@ -397,7 +397,7 @@
                 </div>
                 <div>
                     <label for="docCompany">Компания</label>
-                    <select id="docCompany">
+                    <select id="docCompany" onchange="loadActBikePicker()">
                 <option value="">Выберите компанию</option>
                 <option value="Vanta">Vanta</option>
                 <option value="ВелоСтеп">ВелоСтеп</option>
@@ -414,15 +414,22 @@
                 </div>
                 <div>
                     <label for="docDarks">Номер даркстора</label>
-                    <input id="docDarks" placeholder="4824">
+                    <input id="docDarks" placeholder="4824" onchange="loadActBikePicker()">
                 </div>
             </div>
             <div id="docFullBox">
                 <label class="doc-checkbox"><input id="docFull" type="checkbox" checked onchange="toggleDocKind()"> <span>Комплект полный, по 2 АКБ на велосипед</span></label>
                 <input id="docAkb" type="number" min="0" placeholder="Сколько АКБ указать" style="display:none;margin-top:8px;">
             </div>
+            <section id="docPicker" hidden>
+                <label for="docBikeQuery">Подбор велосипедов</label>
+                <input id="docBikeQuery" type="search" placeholder="Госномер или IoT целиком или частично" oninput="renderActBikePicker()">
+                <p id="docPickerStatus" aria-live="polite"></p>
+                <div id="docPickerResults"></div>
+                <button id="docPickerAdd" type="button" class="btn btn-view" onclick="addPickedActBikes()" disabled>Добавить выбранные</button>
+            </section>
             <div id="docOneList">
-                <label for="docLines">Велосипеды</label>
+                <label for="docLines">Велосипеды · ручной ввод</label>
                 <div class="doc-add">
                     <textarea id="docLines" rows="3" placeholder="324822310020083 РЕ315Р 25-0160&#10;или только 0160"></textarea>
                     <button class="btn btn-view" type="button" onclick="addDocBikes('one')">Добавить</button>
@@ -446,7 +453,7 @@
             <p class="doc-hint">Можно вставить сразу номер рамы, госномер и IoT. Можно ввести только хвост IoT, например 0160: подставится 25- и данные из базы. Дважды нажмите на ячейку, если номер нужно поправить. Скачается файл Word.</p>
         </div>
         <div style="margin-top:12px;text-align:right;">
-            <button class="btn btn-success" type="button" onclick="submitDoc()">Скачать документ</button>
+            <button class="btn btn-success" id="docSubmit" type="button" onclick="submitDoc()">Скачать документ</button>
         </div>
     </div>
 </div>
@@ -463,6 +470,6 @@
         now: '{{ now }}'
     };
 </script>
-<script src="/static/js/admin.js?v=39"></script>
+<script src="/static/js/admin.js?v=40"></script>
 </body>
 </html>

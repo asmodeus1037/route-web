@@ -4143,6 +4143,82 @@ def fill_doc_text(doc, mapping):
                 for paragraph in cell.paragraphs:
                     apply(paragraph)
 
+def act_bike_records(rows):
+    company_col = sheet_col(rows[0] if rows else [], ['компания', 'поставщик'], None)
+    records = []
+    for index, row in enumerate(rows[1:], start=2):
+        frame, gos, iot, address, darks = (_sheet_cell(row, position) for position in range(5))
+        if not (gos or iot):
+            continue
+        records.append(dict(row=index, frame=frame, gos=gos, iot=iot, address=address,
+                            darks=darks, company=_sheet_cell(row, company_col) if company_col is not None else ''))
+    return records, company_col
+
+
+def act_bike_key(value):
+    return normalize_gos(value).translate(str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX'))
+
+
+def act_company_key(value):
+    key = re.sub(r'[^a-zа-я]', '', value.lower())
+    if 'велостеп' in key or 'velostep' in key or key.startswith('ипстепанов'):
+        return 'ВелоСтеп'
+    if 'vanta' in key or 'ванта' in key:
+        return 'Vanta'
+    return ''
+
+
+@app.route('/api/act_bikes')
+@login_required
+def api_act_bikes():
+    if session.get('role') != 'admin':
+        return jsonify(success=False, error='Только для руководителя'), 403
+    kind = request.args.get('kind')
+    company = request.args.get('company', '')
+    darks = request.args.get('darks', '').strip()
+    if kind not in ('postavka', 'vyvoz') or (kind == 'vyvoz' and (not darks or company not in LEASE_COMPANIES)):
+        return jsonify(success=False, error='Выберите тип акта, компанию и даркстор'), 400
+    try:
+        records, _ = act_bike_records(load_bike_rows())
+    except Exception:
+        logger.exception('Не удалось загрузить список велосипедов для акта')
+        return jsonify(success=False, error='База велосипедов недоступна'), 503
+    if kind == 'postavka':
+        records = [bike for bike in records if 'склад' in (bike['darks'].casefold(), bike['address'].casefold())]
+    else:
+        records = [bike for bike in records if bike['darks'] == darks and act_company_key(bike['company']) == company]
+    return jsonify(success=True, bikes=[{key: bike[key] for key in ('frame', 'gos', 'iot', 'company')} for bike in records])
+
+
+def assign_supply_company(bikes, company):
+    from gspread.utils import rowcol_to_a1
+
+    with data_file_lock('act-supply-company'):
+        sheet = get_sheet_client().worksheet('База данных вело')
+        records, company_col = act_bike_records(sheet.get_all_values())
+        if company_col is None:
+            raise ValueError('В «База данных вело» нет столбца «Компания» или «Поставщик».')
+        index = {}
+        for record in records:
+            for field in ('frame', 'gos', 'iot'):
+                key = act_bike_key(record[field])
+                if key:
+                    index.setdefault((field, key), set()).add(record['row'])
+        updates = {}
+        for bike in bikes:
+            keys = [(field, act_bike_key(bike[field])) for field in ('frame', 'gos', 'iot') if bike[field]]
+            matches = set.intersection(*(index.get(key, set()) for key in keys)) if keys else set()
+            if len(matches) != 1:
+                label = bike['gos'] or bike['iot'] or bike['frame']
+                raise ValueError(f'Велосипед «{label}» не найден однозначно в базе. Сверьте раму, госномер и IoT.')
+            row = matches.pop()
+            updates[row] = {'range': rowcol_to_a1(row, company_col + 1), 'values': [[company]]}
+        if updates:
+            sheet.batch_update(list(updates.values()), value_input_option='RAW')
+            for cache in (_bike_rows_cache, _bike_type_cache, _bike_lookup_cache):
+                cache['ts'] = 0
+
+
 def bike_catalog():
     rows = load_bike_rows()
     items = []
@@ -5164,7 +5240,7 @@ def format_lease_act(doc, tables):
             break
 
     for table in tables:
-        shares = (5, 27, 22, 13, 15, 18) if len(table.columns) == 6 else (5, 25, 21, 12, 13, 12, 12)
+        shares = (5, 25, 22, 13, 16, 19) if len(table.columns) == 6 else (5, 22, 19, 11, 13, 17, 13)
         table.autofit = False
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         borders = OxmlElement('w:tblBorders')
@@ -5210,7 +5286,9 @@ def format_lease_act(doc, tables):
                     props.insert_element_before(wrap, 'w:spacing', 'w:ind', 'w:jc')
                     for run in paragraph.runs:
                         run.font.name = 'Arial'
-                        run.font.size = Pt(8 if index == 0 else (9 if number == 2 else 10))
+                        run.font.size = Pt(9 if index == 0 or number == 2 else 10)
+                        if index == 0:
+                            run.bold = True
 
 
 def build_lease_act(kind, company, date, address, take, give, akb_count):
@@ -5228,9 +5306,16 @@ def build_lease_act(kind, company, date, address, take, give, akb_count):
     })
     bike_name, akb_name = equipment_names(company)
     for table, bikes in zip(doc.tables, (take, give) if kind == 'zamena' else (take,)):
+        heading = table.rows[0].cells
+        heading[3].text = 'Номер\nГРЗ ТС'
+        heading[4].text = 'Номер\nIoT-модуля'
+        if kind == 'zamena':
+            heading[6].text = 'Состояние\nпри возврате' if bikes is take else 'Состояние\nпри передаче'
+        else:
+            heading[5].text = 'Описание\nсостояния'
         for number, bike in enumerate(bikes, start=1):
             write_bike_row(table, [
-                number, bike_name.replace('\n', ' '), bike.get('frame') or '—',
+                number, bike_name, bike.get('frame') or '—',
                 bike.get('gos') or '—', bike.get('iot') or '—',
                 *([''] if kind == 'zamena' else []), 'БУ',
             ])
@@ -5317,6 +5402,14 @@ def api_make_document():
     except Exception as exc:
         logger.warning(f'Документ не собрался: {exc}')
         return jsonify({'success': False, 'error': 'Не удалось собрать документ'})
+    if kind == 'postavka':
+        try:
+            assign_supply_company(take, company)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        except Exception:
+            logger.exception('Не удалось записать компанию при поставке')
+            return jsonify({'success': False, 'error': 'Таблица не подтвердила запись компании. Проверьте соединение и повторите.'}), 503
     log_note = 'ok'
     log_rows = []
     if kind == 'zamena':

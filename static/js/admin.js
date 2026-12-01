@@ -1084,6 +1084,95 @@ function closeDocs() {
     document.getElementById('docsModal').classList.remove('active');
 }
 
+var actPicker = { key: '', bikes: [], selected: new Set(), message: '' };
+
+function actBikeSearchKey(value) {
+    var cyr = 'АВЕКМНОРСТУХ';
+    var lat = 'ABEKMHOPCTYX';
+    return String(value || '').toUpperCase().replace(/[^0-9A-ZА-Я]/g, '').replace(/[АВЕКМНОРСТУХ]/g, function(char) {
+        return lat[cyr.indexOf(char)];
+    });
+}
+
+function loadActBikePicker() {
+    var kind = document.getElementById('docKind').value;
+    var company = document.getElementById('docCompany').value;
+    var darks = document.getElementById('docDarks').value.trim();
+    var section = document.getElementById('docPicker');
+    section.hidden = kind !== 'postavka' && kind !== 'vyvoz';
+    var key = kind === 'postavka' ? kind : kind + '|' + company + '|' + darks;
+    if (section.hidden) {
+        actPicker.key = '';
+        return;
+    }
+    if (key === actPicker.key) return;
+    var state = { key: key, bikes: [], selected: new Set(), message: '' };
+    actPicker = state;
+    document.getElementById('docBikeQuery').value = '';
+    if (kind === 'vyvoz' && (!company || !darks)) {
+        state.message = 'Выберите компанию и даркстор.';
+        renderActBikePicker();
+        return;
+    }
+    state.message = 'Загружаю список…';
+    renderActBikePicker();
+    fetch('/api/act_bikes?' + new URLSearchParams({ kind: kind, company: company, darks: darks }))
+        .then(readApi)
+        .then(function(data) {
+            if (!data.success) throw new Error(data.error);
+            if (actPicker !== state) return;
+            state.bikes = data.bikes || [];
+            state.message = '';
+            renderActBikePicker();
+        })
+        .catch(function(error) {
+            if (actPicker !== state) return;
+            state.message = error.message || 'Не удалось загрузить список. Можно добавить вручную.';
+            state.key = '';
+            renderActBikePicker();
+        });
+}
+
+function renderActBikePicker() {
+    var query = actBikeSearchKey(document.getElementById('docBikeQuery').value);
+    var matches = actPicker.bikes.map(function(bike, index) {
+        var keys = [actBikeSearchKey(bike.gos), actBikeSearchKey(bike.iot)];
+        return { bike: bike, index: index, exact: keys.includes(query), match: keys.some(function(key) { return key.includes(query); }) };
+    }).filter(function(entry) { return entry.match; }).sort(function(a, b) { return Number(b.exact) - Number(a.exact); });
+    document.getElementById('docPickerStatus').textContent = actPicker.message ||
+        (matches.length ? 'Найдено: ' + matches.length + (matches.length > 100 ? ' · показаны первые 100' : '') : 'Совпадений нет. Можно добавить вручную.');
+    document.getElementById('docPickerResults').innerHTML = matches.slice(0, 100).map(function(entry) {
+        var bike = entry.bike;
+        return '<label class="doc-picker-option"><input type="checkbox" data-act-bike="' + entry.index + '"' +
+            (actPicker.selected.has(entry.index) ? ' checked' : '') + '><span><strong>' +
+            escapeDoc(bike.gos || '—') + '</strong> · IoT ' + escapeDoc(bike.iot || '—') +
+            ' · рама ' + escapeDoc(bike.frame || '—') + (bike.company ? ' · ' + escapeDoc(bike.company) : '') +
+            '</span></label>';
+    }).join('');
+    updateActPickerButton();
+}
+
+function updateActPickerButton() {
+    var add = document.getElementById('docPickerAdd');
+    add.disabled = !actPicker.selected.size;
+    add.textContent = 'Добавить выбранные' + (actPicker.selected.size ? ' (' + actPicker.selected.size + ')' : '');
+}
+
+document.getElementById('docPickerResults').addEventListener('change', function(event) {
+    var index = Number(event.target.dataset.actBike);
+    if (!Number.isInteger(index)) return;
+    if (event.target.checked) actPicker.selected.add(index);
+    else actPicker.selected.delete(index);
+    updateActPickerButton();
+});
+
+function addPickedActBikes() {
+    var bikes = Array.from(actPicker.selected, function(index) { return actPicker.bikes[index]; });
+    appendDocBikes('one', bikes);
+    actPicker.selected.clear();
+    renderActBikePicker();
+}
+
 function toggleDocKind() {
     var kind = document.getElementById('docKind').value;
     var fullBox = document.getElementById('docFullBox');
@@ -1093,6 +1182,8 @@ function toggleDocKind() {
     akb.style.display = kind === 'vyvoz' && !full ? 'block' : 'none';
     document.getElementById('docOneList').style.display = kind === 'zamena' ? 'none' : 'block';
     document.getElementById('docTwoLists').style.display = kind === 'zamena' ? 'block' : 'none';
+    document.getElementById('docSubmit').textContent = kind === 'postavka' ? 'Скачать акт и записать поставку' : 'Скачать документ';
+    loadActBikePicker();
 }
 
 var docBikes = { one: [], take: [], give: [] };
@@ -1130,27 +1221,25 @@ function addDocBikes(bucket) {
             alert(data.error || 'Не разобрал');
             return;
         }
-        var list = docBikes[bucket];
-        (data.bikes || []).forEach(function(bike) {
-            var key = [bike.frame || '', bike.gos || '', bike.iot || ''].join('|').toLowerCase();
-            var same = list.some(function(item) {
-                return [item.frame || '', item.gos || '', item.iot || ''].join('|').toLowerCase() === key;
-            });
-            if (!same) {
-                list.push({
-                    frame: bike.frame || '',
-                    gos: bike.gos || '',
-                    iot: bike.iot || ''
-                });
-            }
-        });
+        appendDocBikes(bucket, data.bikes || []);
         input.value = '';
-        renderDocBikes(bucket);
         if ((data.missing || []).length) alert('Не добавил: ' + data.missing.join(', '));
     })
     .catch(function(error) {
         alert(error.message || 'Нет сети');
     });
+}
+
+function appendDocBikes(bucket, bikes) {
+    var list = docBikes[bucket];
+    bikes.forEach(function(bike) {
+        var key = ['frame', 'gos', 'iot'].map(function(field) { return actBikeSearchKey(bike[field]); }).join('|');
+        var exists = list.some(function(item) {
+            return ['frame', 'gos', 'iot'].map(function(field) { return actBikeSearchKey(item[field]); }).join('|') === key;
+        });
+        if (!exists) list.push({ frame: bike.frame || '', gos: bike.gos || '', iot: bike.iot || '' });
+    });
+    renderDocBikes(bucket);
 }
 
 function renderDocBikes(bucket) {
@@ -1240,6 +1329,8 @@ function submitDoc() {
         take_bikes: docBikes.take,
         give_bikes: docBikes.give
     };
+    var submit = document.getElementById('docSubmit');
+    submit.disabled = true;
     fetch('/api/make_document', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1280,7 +1371,7 @@ function submitDoc() {
     })
     .catch(function(error) {
         alert(error.message || 'Не создалось');
-    });
+    }).finally(function() { submit.disabled = false; });
 }
 
 function openCreateTicket() {
@@ -1385,6 +1476,7 @@ function pickDocAddress(number, address) {
     if (darks) darks.value = number || '';
     if (input) input.value = address || '';
     if (box) box.innerHTML = '';
+    loadActBikePicker();
 }
 
 document.addEventListener('click', function(event) {
