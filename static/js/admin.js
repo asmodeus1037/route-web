@@ -1058,7 +1058,7 @@ function searchBike() {
                 html += '<div><b>Тип:</b> ' + (item.kind || '—') + '</div>';
                 html += '<div><b>Поставщик:</b> ' + (item.supplier || '—') + '</div>';
                 html += '<div><b>Даркстор:</b> ' + (item.darks || '—') + (item.address ? (', ' + item.address) : '') + '</div>';
-                if (item.url) html += '<div style="margin-top:8px;"><a href="' + item.url + '" target="_blank">Открыть на карте</a>' + (item.online ? ' · на связи' : ' · последняя точка') + '</div>';
+                if (item.url) html += '<div style="margin-top:8px;"><a href="' + item.url + '" target="_blank">Открыть на карте</a>' + (item.saved_point ? ' · сохранённая точка' : (item.online ? ' · на связи' : ' · последняя точка')) + '</div>';
                 else html += '<div style="margin-top:8px;color:#64748b;">' + (item.map_error || 'Точки на карте сейчас нет') + '</div>';
                 html += '</div>';
             }

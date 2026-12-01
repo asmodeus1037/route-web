@@ -3923,22 +3923,25 @@ def api_bike_search():
         if not point and serial:
             point = lookup_bike_point(serial)
         url = ''
-        online = False
+        online = bool((point or {}).get('online'))
+        saved_point = False
         map_error = ''
-        if not point and not _xdevice_points:
-            map_error = 'Точка подгрузится, когда модули будут на связи'
-        elif not normalize_iot(iot) and not point:
-            map_error = 'В базе нет номера IoT, точку не к чему привязать'
-        elif not point:
-            map_error = _xdevice_error or 'Точки на карте сейчас нет'
         if point and point.get('lat') is not None and point.get('lon') is not None:
-            lat = point['lat']
-            lon = point['lon']
-            url = f'https://yandex.ru/maps/?ll={lon},{lat}&pt={lon},{lat}&z=16&l=map'
-            online = bool(point.get('online'))
-            map_error = ''
-        elif point and not map_error:
-            map_error = 'У поставщика нет координат этого модуля'
+            url = yandex_map_url(point['lat'], point['lon'])
+        else:
+            saved = remembered_point(iot) if normalize_iot(iot) else None
+            if saved:
+                url = yandex_map_url(saved['lat'], saved['lon'])
+                saved_point = True
+            elif not normalize_iot(iot):
+                map_error = 'В базе велосипеда нет номера IoT.'
+            elif point:
+                map_error = ('Модуль на связи, но API поставщика не вернул координаты.'
+                             if online else 'Модуль найден, но координат в ответе API нет.')
+            elif _xdevice_error:
+                map_error = _xdevice_error
+            else:
+                map_error = 'Модуль с этим номером IoT не найден в данных поставщика.'
         info = (darks_ref or {}).get(str(darks)) or {}
         hits.append({
             'serial': serial,
@@ -3950,6 +3953,7 @@ def api_bike_search():
             'supplier': company,
             'url': url,
             'online': online,
+            'saved_point': saved_point,
             'map_error': map_error,
         })
         if len(hits) >= 20:

@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+    <link rel="stylesheet" href="/static/css/page-caret.css">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Закупка</title>
@@ -46,6 +47,10 @@
         .qty { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
         .qty button, .cart button { border: 0; background: #0f172a; color: #fff; border-radius: 10px; height: 34px; min-width: 34px; font-weight: 800; cursor: pointer; }
         .qty input { width: 64px; height: 34px; text-align: center; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-weight: 800; }
+        .cart { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); }
+        .cart-items { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+        .cart-actions { flex-shrink: 0; border-top: 1px solid #e2e8f0; }
+        .cart-jump { display: none; }
         .cart h2 { margin: 0 0 8px; font-size: 18px; }
         .line { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
         .line b { font-size: 13px; }
@@ -57,6 +62,13 @@
         @media (max-width: 980px) {
             .layout { grid-template-columns: 1fr; }
             .side, .cart { position: static; }
+            .cart { grid-row: 2; scroll-margin-block: 12px; }
+            .cart-jump {
+                display: block; position: fixed; right: 16px; bottom: 16px; z-index: 3;
+                background: #0f172a; color: #fff; padding: 10px 14px; border-radius: 12px;
+                text-decoration: none; font-weight: 700;
+            }
+            .page { padding-bottom: 68px; }
         }
     </style>
 </head>
@@ -80,7 +92,8 @@
             </div>
             <div class="grid" id="board"></div>
         </section>
-        <aside class="cart" id="cart"></aside>
+        <aside class="cart" id="cart" aria-label="Корзина"></aside>
+        <a class="cart-jump" href="#cart">К корзине</a>
     </div>
 </div>
 <script>
@@ -190,7 +203,9 @@ function renderCart() {
     book.items.forEach(function(item) { byArticle[item.article] = item; });
     var lines = Object.keys(mine).filter(function(article) { return mine[article] > 0; });
     var total = 0;
-    var html = '<h2>Корзина</h2>';
+    var oldList = document.querySelector('#cart .cart-items');
+    var scrollTop = oldList ? oldList.scrollTop : 0;
+    var html = '<h2>Корзина</h2><div class="cart-items" tabindex="0" role="region" aria-label="Позиции корзины">';
     if (!lines.length) html += '<p class="muted">Пока пусто. Нажми плюс у позиции.</p>';
     lines.forEach(function(article) {
         var item = byArticle[article] || {name: article, price: null, price_text: ''};
@@ -198,11 +213,12 @@ function renderCart() {
         total += money(item, qty);
         html += '<div class="line"><b>' + esc(article) + '</b><span>' + qty + ' шт</span><span class="muted">' + esc(item.name) + '</span><span>' + (item.price == null ? '' : Math.round(money(item, qty)) + ' ₽') + '</span></div>';
     });
-    html += '<div class="sum">' + (total ? Math.round(total) + ' ₽' : '0 ₽') + '</div>';
+    html += '</div><div class="cart-actions"><div class="sum">' + (total ? Math.round(total) + ' ₽' : '0 ₽') + '</div>';
     html += '<button type="button" class="copy" onclick="saveOrder()">Сохранить заказ</button>';
     html += '<button type="button" class="clear" onclick="copyOrder()">Скопировать заказ</button>';
-    html += '<button type="button" class="clear" onclick="clearCart()">Очистить</button>';
+    html += '<button type="button" class="clear" onclick="clearCart()">Очистить</button></div>';
     document.getElementById('cart').innerHTML = html;
+    document.querySelector('#cart .cart-items').scrollTop = scrollTop;
 }
 function orderText() {
     var mine = bag();

@@ -1,0 +1,7 @@
+body {
+    caret-color: transparent;
+}
+
+:is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+    caret-color: auto;
+}
