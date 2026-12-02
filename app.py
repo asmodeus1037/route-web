@@ -1526,6 +1526,8 @@ def _read_tickets_from_google():
                     darks_num = row[0].strip()
                     status_raw = row[7].strip() if len(row) > 7 else ''
                     note = row[9].strip() if len(row) > 9 else ''
+                    if status_raw == 'Вело отсутствует' and 'вело отсутствует' not in note.casefold():
+                        note = '\n'.join(filter(None, (note, 'Вело отсутствует')))
                 
                     if status_raw in ['Выполнено', '✅ Выполнено', 'done']:
                         status = 'done'
@@ -1648,6 +1650,8 @@ def _read_tickets_from_google():
                 status_raw = row[3].strip() if len(row) > 3 else ''
                 status_l = row[11].strip() if len(row) > 11 else ''
                 note = row[12].strip() if len(row) > 12 else ''
+                if status_l == 'Вело отсутствует' and 'вело отсутствует' not in note.casefold():
+                    note = '\n'.join(filter(None, (note, 'Вело отсутствует')))
                 
                 if status_raw == 'Решено' or status_l in ('Выполнено', '✅ Выполнено'):
                     status = 'done'

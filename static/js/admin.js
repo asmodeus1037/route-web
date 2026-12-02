@@ -1009,22 +1009,6 @@ function queueBikeSearch() {
     clearTimeout(bikeSearchTimer);
     bikeSearchTimer = setTimeout(searchBike, 250);
 }
-function markDuplicate(uid) {
-    if (!confirm('Отметить заявку как дубль? Запчасти этой заявки вернутся мастеру в багажник.')) return;
-    fetch('/api/mark_duplicate', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: uid })
-    }).then(function(response) { return response.json(); }).then(function(data) {
-        if (!data.success) {
-            alert(data.error || 'Не отметилось');
-            return;
-        }
-        alert(data.text || 'Запчасти возвращены');
-        location.reload();
-    }).catch(function() { alert('Нет сети'); });
-}
 function searchBike() {
     var input = document.getElementById('bikeQuery');
     var box = document.getElementById('bikeSearchResult');
@@ -1803,6 +1787,11 @@ function renderTicketsGrouped(tickets, containerId) {
             var typeDisplay = t.bike_type || t.type || 'Не указан';
             
             var isProcessed = t.status === 'processed' || t.status === 'fail';
+            var noteLines = String(t.note || '').split('\n');
+            var missingLine = noteLines.slice().reverse().find(function(line) {
+                return /^\s*вело\s+отсутствует(?=[\s:,.]|$)/i.test(line);
+            });
+            var isMissing = isProcessed && (t.status === 'fail' || !!missingLine);
             var isQueued = !!(window.queuedUids && window.queuedUids[t.uid]);
             
             var hoursClass = '';
@@ -1813,14 +1802,16 @@ function renderTicketsGrouped(tickets, containerId) {
             if (t.status === 'gai') taskClass = ' gai-row';
             else if (t.status === 'supply') taskClass = ' supply-row';
             else if (t.status === 'pickup') taskClass = ' pickup-row';
-            html += '<div class="ticket-row' + taskClass + (isEvacuation ? ' evacuation-row' : '') + (isProcessed ? ' processed-row' : '') + (isQueued ? ' queued-row' : '') + (String(t.contact || '').trim().toLowerCase() === 'админ' ? ' admin-made' : '') + '" data-uid="' + t.uid + '">';
+            html += '<div class="ticket-row' + taskClass + (isEvacuation ? ' evacuation-row' : '') + (isProcessed ? ' processed-row' : '') + (isMissing ? ' missing-row' : '') + (isQueued ? ' queued-row' : '') + (String(t.contact || '').trim().toLowerCase() === 'админ' ? ' admin-made' : '') + '" data-uid="' + t.uid + '">';
             html += '<span class="id">' + (t.gos || '—') + '</span>';
             html += '<span class="desc" title="' + (t.display_desc || t.desc || '-') + '">' + originBadge(t.source, t.contact) + supplierBadge(t.supplier) + (t.display_desc || t.desc || '-');
             if (t.contact) {
                 html += '<span class="who">отправил: ' + String(t.contact).replace(/[&<>]/g, '') + '</span>';
             }
+            if (isMissing) {
+                html += '<span class="who missing-line">' + escapeDoc(missingLine || 'Вело отсутствует') + '</span>';
+            }
             if (t.note) {
-                var noteLines = String(t.note).split('\n');
                 for (var ni = 0; ni < noteLines.length; ni++) {
                     if (noteLines[ni].indexOf('Доделать:') !== -1) {
                         html += '<span class="who redo-line">' + noteLines[ni].replace(/[&<>]/g, '') + '</span>';
@@ -1835,9 +1826,8 @@ function renderTicketsGrouped(tickets, containerId) {
                         if (evacLines[ei].indexOf('ЭВАКУАЦИЯ:') !== -1) evacText = evacLines[ei].replace('ЭВАКУАЦИЯ:', '').trim();
                     }
                 }
-                if (evacText) {
-                    html += '<span class="who evac-line">Эвакуация: ' + String(evacText).replace(/[&<>]/g, '') + '</span>';
-                }
+                html += '<span class="who evac-line"><strong>Эвакуация</strong>'
+                    + (evacText ? ': ' + escapeDoc(evacText) : '') + '</span>';
             }
             if (t.note && (String(t.note).indexOf('Оспорено куратором') !== -1 || String(t.note).indexOf('Повторный спор') !== -1)) {
                 var disputeLines = String(t.note).split('\n');
@@ -1850,11 +1840,6 @@ function renderTicketsGrouped(tickets, containerId) {
                 html += '<span class="who" style="display:block;color:#b45309;">' + disputeText.replace(/[&<>]/g, '') + '</span>';
             }
             html += '</span>';
-            if (String(t.note || '').indexOf('ДУБЛЬ:') !== -1) {
-                html += '<span class="who" style="display:block;color:#9a3412;">Дубль, запчасти возвращены</span>';
-            } else if (t.status === 'done' || t.status === 'processed') {
-                html += '<button type="button" class="btn btn-outline" style="margin-top:6px;" onclick="markDuplicate(\'' + String(t.uid).replace(/'/g, '') + '\')">Дубль</button>';
-            }
             html += '<span class="type-badge">' + typeDisplay + '</span>';
             html += '<span class="field"><span class="field-label">Мастер</span><select class="master-select" data-uid="' + t.uid + '" data-source="' + t.source + '" onchange="onMasterChange(this)"><option value="">—</option>';
             for (var mi = 0; mi < masters.length; mi++) {
