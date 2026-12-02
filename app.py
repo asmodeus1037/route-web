@@ -19,13 +19,15 @@ import html
 import logging
 import secrets
 from functools import wraps
+from werkzeug.security import check_password_hash
 from parts_usage import part_usage
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
 from shop import shop_bp
+from management import accounts, management_bp, session_key
 app.register_blueprint(shop_bp)
-app.secret_key = secrets.token_hex(16)
+app.register_blueprint(management_bp)
 
 # ============================================================
 # НАСТРОЙКА
@@ -33,7 +35,7 @@ app.secret_key = secrets.token_hex(16)
 CREDENTIALS_FILE = "/data/credentials.json"
 SHEET_NAME = "Система ремонта ВВ"
 START_COORDS = "55.775267, 37.745690"
-MASTERS = ['Алексей', 'Сергей', 'Транзит', 'Иван']
+LEGACY_MASTERS = ['Алексей', 'Сергей', 'Транзит', 'Иван']
 PARTS = [
     ('Покрышка', 1200),
     ('Камера', 300),
@@ -66,8 +68,19 @@ PARTS = [
 PARTS_PRICE = {name: price for name, price in PARTS}
 PARTS_SET = set(PARTS_PRICE)
 SEED_PARTS = list(PARTS)
+app.config['WORKSHOP_PARTS'] = [name for name, _ in SEED_PARTS]
 CACHE_TTL = 300
 CACHE_DIR = "/data/cache"
+app.secret_key = session_key(CACHE_DIR)
+
+app.config['MANAGEMENT_DATA_DIR'] = CACHE_DIR
+app.config['SHOP_PILOT'] = True
+
+
+def field_masters():
+    names = (account['name'] for account in accounts(CACHE_DIR).values() if account.get('role') == 'master')
+    return list(dict.fromkeys([*LEGACY_MASTERS, *names]))
+
 BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.tech"
 BOT_HOOK_KEY = os.environ.get("BOT_HOOK_KEY", "velobot-route")
 XDEVICE_URL = "https://app.xdevice.ru/api/v1/objects"
@@ -1712,7 +1725,7 @@ def publish_caches(tickets):
     apply_pending_queue(tickets)
     enrich_tickets(tickets)
     save_admin_cache(tickets)
-    for master in MASTERS:
+    for master in field_masters():
         master_tickets = [t for t in tickets if same_master(t.get('master'), master) and is_active_status(t.get('status'))]
         save_master_cache(master, master_tickets, '')
 
@@ -2505,7 +2518,7 @@ def closed_on_day(master, day):
     return count
 
 def master_name_list():
-    names = []
+    names = field_masters()
     for item in MASTER_CREDENTIALS.values():
         if item.get('role') == 'master' and item.get('name') not in names:
             names.append(item['name'])
@@ -2908,7 +2921,7 @@ def save_trunks(data):
     temporary = TRUNK_FILE + '.tmp'
     _write_json(temporary, data)
     os.replace(temporary, TRUNK_FILE)
-    db.mirror_trunks({master: data.get(master, {}) for master in MASTERS})
+    db.mirror_trunks({master: data.get(master, {}) for master in field_masters()})
 
 def trunk_rows(master):
     parts_now()
@@ -3006,7 +3019,7 @@ def write_trunk_sheet(sheet):
         ws = sheet.add_worksheet('Багажник', 400, 5)
     rows = [['Мастер', 'Запчасть', 'Количество', 'Цена', 'Сумма']]
     stored = load_trunks()
-    for master in MASTERS:
+    for master in field_masters():
         bag = stored.get(master) or {}
         for name, price in PARTS:
             qty = int(bag.get(name) or 0)
@@ -3641,7 +3654,7 @@ def dispute_actor(note):
         if ',' not in line:
             continue
         name = line.rsplit(',', 1)[-1].strip()
-        if name in MASTERS:
+        if name in field_masters():
             return name
     return ''
 
@@ -5558,40 +5571,93 @@ def api_db_status():
 def login_page():
     return render_template('login.html')
 
+def workshop_account(login):
+    try:
+        accounts = json.loads(os.environ.get('SHOP_ACCOUNTS_JSON', '{}'))
+    except ValueError:
+        logger.error('Не удалось прочитать SHOP_ACCOUNTS_JSON')
+        return None
+    account = accounts.get(login) if isinstance(accounts, dict) else None
+    if not isinstance(account, dict) or account.get('role') not in ('shop', 'shop_admin', 'admin'):
+        return None
+    if not all(isinstance(account.get(key), str) and account[key].strip() for key in ('name', 'password_hash')):
+        return None
+    return account
+
+
+_management_registry_cache = (0, [])
+
+
+def management_registry_values():
+    global _management_registry_cache
+    cached_at, cached_rows = _management_registry_cache
+    if cached_rows and time.monotonic() - cached_at < 90:
+        return cached_rows
+    try:
+        book = get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI')
+        rows = book.get_worksheet_by_id(0).get('A1:L')
+    except Exception:
+        if cached_rows:
+            return cached_rows
+        raise
+    _management_registry_cache = (time.monotonic(), rows)
+    return rows
+
+
+app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
+app.config['MANAGEMENT_FIELD_MASTERS'] = field_masters
+
+
+def reserved_management_logins():
+    try:
+        environment = json.loads(os.environ.get('SHOP_ACCOUNTS_JSON', '{}'))
+    except ValueError:
+        environment = {}
+    return set(MASTER_CREDENTIALS) | (set(environment) if isinstance(environment, dict) else set())
+
+
+app.config['MANAGEMENT_RESERVED_LOGINS'] = reserved_management_logins
+
+
+def login_destination(role, name):
+    if role == 'admin':
+        return url_for('admin_panel')
+    if role == 'iot':
+        return url_for('iot_main')
+    if role in ('shop', 'shop_admin'):
+        return url_for('shop.home')
+    return url_for('master_overview', name=name)
+
+
 @app.route('/api/login', methods=['POST'])
 def api_login():
-    data = request.json
-    login = data.get('login', '').strip().lower()
-    password = data.get('password', '').strip()
-    if login in MASTER_CREDENTIALS and MASTER_CREDENTIALS[login]['password'] == password:
-        role = MASTER_CREDENTIALS[login].get('role', 'master')
-        return jsonify({
-            'success': True,
-            'master': MASTER_CREDENTIALS[login]['name'],
-            'login': login,
-            'role': role
-        })
-    return jsonify({'success': False, 'error': 'Неверный логин или пароль'})
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Введите логин и пароль'}), 400
+    login = str(data.get('login') or '').strip().lower()
+    password = str(data.get('password') or '').strip()
+    account = accounts(CACHE_DIR).get(login) or workshop_account(login)
+    if account:
+        valid = check_password_hash(account['password_hash'], password)
+    else:
+        account = MASTER_CREDENTIALS.get(login)
+        valid = account and secrets.compare_digest(account['password'].encode(), password.encode())
+    if not valid:
+        return jsonify({'success': False, 'error': 'Неверный логин или пароль'})
+    name = account['name']
+    role = account.get('role', 'master')
+    session.clear()
+    session.update(master_login=login, master_name=name, authenticated=True, role=role)
+    return jsonify({'success': True, 'master': name, 'login': login, 'role': role,
+                    'redirect': login_destination(role, name)})
+
 
 @app.route('/auto_login/<login>')
 def auto_login(login):
-    if login in MASTER_CREDENTIALS:
-        master_name = MASTER_CREDENTIALS[login]['name']
-        role = MASTER_CREDENTIALS[login].get('role', 'master')
-        session['master_login'] = login
-        session['master_name'] = master_name
-        session['authenticated'] = True
-        session['role'] = role
-
-        if role == 'admin':
-            return redirect(url_for('admin_panel'))
-        elif role == 'iot':
-            return redirect(url_for('iot_main'))
-        elif role in ('shop', 'shop_admin'):
-            return redirect(url_for('shop.home'))
-        else:
-            return redirect(url_for('master_overview', name=master_name))
+    if session.get('authenticated') and session.get('master_login') == login:
+        return redirect(login_destination(session['role'], session['master_name']))
     return redirect(url_for('login_page'))
+
 
 @app.route('/logout')
 def logout():
@@ -5603,9 +5669,24 @@ def logout():
         '</script>'
     )
 
+@app.before_request
+def restrict_workshop_accounts():
+    if session.get('role') not in ('shop', 'shop_admin'):
+        return None
+    endpoint = request.endpoint or ''
+    public = {'login_page', 'api_login', 'auto_login', 'logout', 'static', 'static_files', 'service_worker'}
+    approvals = {'management.disposal_reviews', 'management.disposal_photo', 'management.decide_disposal'}
+    if session.get('role') == 'shop_admin' and endpoint in approvals:
+        return None
+    if endpoint and not endpoint.startswith('shop.') and endpoint not in public:
+        if request.path.startswith('/api/'):
+            return jsonify({'success': False, 'error': 'Доступ только к мастерской'}), 403
+        return redirect(url_for('shop.home'))
+
+
 @app.after_request
 def no_store_master_pages(response):
-    if request.path.startswith('/master'):
+    if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry')):
         response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -5690,7 +5771,7 @@ def admin_panel():
         pending_open = 0
     return render_template('admin.html',
                           directions=directions,
-                          masters=MASTERS,
+                          masters=field_masters(),
                           darks_people=darks_people,
                           curator_sent=curator_sent_map(),
                           db_line=db_line,
@@ -5935,7 +6016,7 @@ def api_send_route():
 @login_required
 def api_send_route_all():
     refresh_all_master_caches()
-    for master in MASTERS:
+    for master in field_masters():
         notify_master_route(master)
     return jsonify({'success': True, 'message': 'Кэши всех мастеров обновляются'})
 
@@ -5971,7 +6052,7 @@ def refresh_master_caches_from_admin():
     for dir_data in admin_cache.get('directions', {}).values():
         all_tickets.extend(dir_data.get('tickets', []))
     apply_pending_queue(all_tickets)
-    for master in MASTERS:
+    for master in field_masters():
         master_tickets = [t for t in all_tickets if same_master(t.get('master'), master) and is_active_status(t.get('status'))]
         save_master_cache(master, master_tickets, '')
 
@@ -6287,21 +6368,26 @@ def admin_history():
     master = (request.args.get('master') or '').strip()
     day = (request.args.get('day') or '').strip()
     items = []
-    if query:
-        needle = normalize_gos(query)
-        folded = query.lower()
-        for row in reversed(load_work_history()):
-            gos = normalize_gos(row.get('gos'))
-            who = str(row.get('master') or '').lower()
-            if (needle and needle in gos) or folded in who:
-                items.append(row)
+    cutoff = (get_msk_now().date() - timedelta(days=30)).isoformat()
+    needle = normalize_gos(query)
+    folded = query.casefold()
+    for row in reversed(load_work_history()):
+        timestamp = str(row.get('timestamp') or '')
+        who = str(row.get('master') or '')
+        if timestamp[:10] < cutoff or (master and who != master) or (day and timestamp[:10] != day):
+            continue
+        gos = normalize_gos(row.get('gos'))
+        if not query or (needle and needle in gos) or any(
+            folded in str(row.get(key) or '').casefold() for key in ('master', 'uid', 'desc', 'detail', 'darks')
+        ):
+            items.append(row)
     routes = month_routes(master, query)
     detail = master_route_detail(master, day) if master and day else None
     return render_template(
         'admin_history.html',
         items=items[:300],
         query=query,
-        masters=MASTERS,
+        masters=field_masters(),
         master=master,
         day=day,
         routes=routes,
@@ -6605,19 +6691,32 @@ def suspicious_flags():
     evac_events = {}
     cutoff = get_msk_now().replace(tzinfo=None) - timedelta(days=37)
     fresh = get_msk_now().replace(tzinfo=None) - timedelta(days=30)
+    seen_deliveries = set()
+    duplicates = {str(uid) for uid in duplicate_marks()}
     for row in suspicious_events():
         stamp = report_event_time(row.get('time'))
         gos_key = normalize_gos(row.get('gos'))
         if not stamp or not gos_key or stamp < cutoff:
             continue
-        if is_evacuation_report(row):
+        uid = str(row.get('uid') or '')
+        if uid and uid in duplicates:
+            continue
+        evacuation = is_evacuation_report(row)
+        parts = visit_parts(row.get('parts'))
+        event_key = (uid, gos_key, evacuation, tuple(sorted(parts)))
+        if uid and event_key in seen_deliveries:
+            continue
+        if uid:
+            seen_deliveries.add(event_key)
+        if evacuation:
             evac_events.setdefault(gos_key, []).append({
                 'time': stamp,
                 'master': row.get('master') or '',
                 'gos': row.get('gos') or gos_key,
                 'reason': evacuation_reason_text(row),
+                'uid': uid,
             })
-        for part in visit_parts(row.get('parts')):
+        for part in parts:
             part_events.setdefault((gos_key, part), []).append({
                 'time': stamp,
                 'master': row.get('master') or '',
@@ -6635,7 +6734,7 @@ def suspicious_flags():
             unique.append(event)
         chain = []
         for event in unique:
-            if chain and (event['time'] - chain[-1]['time']).days > 7:
+            if chain and event['time'] - chain[-1]['time'] > timedelta(days=7):
                 if len(chain) >= 2 and chain[-1]['time'] >= fresh:
                     repeats.append(part_repeat_card(part, chain))
                 chain = []
@@ -6647,14 +6746,14 @@ def suspicious_flags():
         events.sort(key=lambda item: item['time'])
         by_day = {}
         for event in events:
-            key = event['time'].date()
+            key = event['uid'] or event['time'].date()
             previous = by_day.get(key)
             if previous is None or len(event['reason']) > len(previous['reason']):
                 by_day[key] = event
-        unique = [by_day[key] for key in sorted(by_day)]
+        unique = sorted(by_day.values(), key=lambda event: event['time'])
         chain = []
         for event in unique:
-            if chain and (event['time'] - chain[-1]['time']).days > 7:
+            if chain and event['time'] - chain[-1]['time'] > timedelta(days=7):
                 if len(chain) >= 2 and chain[-1]['time'] >= fresh:
                     evacuations.append(evac_repeat_card(chain))
                 chain = []
@@ -7161,7 +7260,7 @@ def master_trunk(name):
             qty = int(request.form.get('qty') or 0)
         except ValueError:
             qty = 0
-        if other not in MASTERS or other == name:
+        if other not in field_masters() or other == name:
             error = 'Выберите другого мастера'
         elif qty <= 0 or part_name not in PARTS_SET or not re.fullmatch(r'[0-9a-f]{32}', token):
             error = 'Выберите запчасть и количество'
@@ -7246,7 +7345,7 @@ def master_trunk(name):
         name=name,
         parts=rows,
         stock=stock,
-        masters=[master for master in MASTERS if master != name],
+        masters=[master for master in field_masters() if master != name],
         zelenograd=zelenograd,
         total_qty=total_qty,
         error=error,
@@ -7267,7 +7366,7 @@ def api_trunk_set():
         qty = int(data.get('qty'))
     except (TypeError, ValueError):
         return jsonify({'success': False, 'error': 'Нужно число'})
-    if master not in MASTERS or part_name not in PARTS_SET:
+    if master not in field_masters() or part_name not in PARTS_SET:
         return jsonify({'success': False, 'error': 'Нет такой запчасти'})
     sheet_error = set_trunk_qty(master, part_name, qty)
     return jsonify({'success': True, 'qty': qty, 'warning': sheet_error})
@@ -7307,7 +7406,7 @@ def api_mark_duplicate():
     return jsonify({'success': True, 'text': 'Вернул в багажник: ' + text})
 
 def reconcile_trunk(master, names, expected, actual):
-    if master not in MASTERS or not names or not (len(names) == len(expected) == len(actual)):
+    if master not in field_masters() or not names or not (len(names) == len(expected) == len(actual)):
         return 'Проверьте список запчастей'
     try:
         counts = [(part, int(old), int(new)) for part, old, new in zip(names, expected, actual) if new.strip()]
@@ -7361,7 +7460,7 @@ def admin_trunks():
                 qty = int(request.form.get('qty'))
             except (TypeError, ValueError):
                 qty = None
-        if master not in MASTERS or part_name not in PARTS_SET or qty is None:
+        if master not in field_masters() or part_name not in PARTS_SET or qty is None:
             error = 'Выберите мастера, запчасть и число'
         else:
             sheet_error = set_trunk_qty(master, part_name, qty)
@@ -7369,7 +7468,7 @@ def admin_trunks():
             if sheet_error:
                 error = sheet_error
     masters = []
-    for master in MASTERS:
+    for master in field_masters():
         rows, total_qty = trunk_rows(master)
         stock = [row for row in rows if row['qty'] != 0]
         masters.append({'name': master, 'rows': stock, 'total_qty': total_qty})
@@ -7385,7 +7484,7 @@ def admin_trunks():
     end = period_day(request.args.get('end'), today)
     if end < start:
         start, end = end, start
-    by_master = {name: {} for name in MASTERS}
+    by_master = {name: {} for name in field_masters()}
     total = {}
     for move in parts_log():
         if move.get('action') != 'Поставил':
@@ -7399,7 +7498,7 @@ def admin_trunks():
         part_name = move.get('name') or ''
         qty = int(move.get('qty') or 0)
         bucket = None
-        for known in MASTERS:
+        for known in field_masters():
             if same_master(known, move.get('master')):
                 bucket = by_master[known]
                 break
@@ -7410,7 +7509,7 @@ def admin_trunks():
         total_row = total.setdefault(part_name, {'name': part_name, 'qty': 0})
         total_row['qty'] += qty
     spent_masters = []
-    for master in MASTERS:
+    for master in field_masters():
         rows = sorted(by_master[master].values(), key=lambda item: item['qty'], reverse=True)
         spent_masters.append({'name': master, 'rows': rows, 'qty': sum(item['qty'] for item in rows)})
     spent_rows = sorted(total.values(), key=lambda item: item['qty'], reverse=True)

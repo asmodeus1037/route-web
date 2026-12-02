@@ -96,3 +96,20 @@ textarea {
 .wide, .ghost { width: 100%; }
 .note { margin: 8px 0 0; font-size: 14px; word-break: break-word; }
 .past { margin-top: 8px; color: #475569; font-size: 13px; }
+
+.shop-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+.shop-tabs a { background: white; color: #1e3a8a; padding: 8px 12px; border-radius: 10px; text-decoration: none; }
+.shop-tabs a[aria-current] { background: #0f6bff; color: white; }
+.choices label { display: flex; align-items: center; gap: 6px; }
+.choices input { width: 58px; min-height: 28px; font-size: 16px; }
+label.note { display: block; margin-bottom: 10px; }
+
+.part-picker { margin: 8px 0; }
+.part-query { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; }
+.part-results, .part-selected { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.part-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: #f8fafc; padding: 6px; border-radius: 8px; }
+.part-choice input { width: 60px; font-size: 16px; }
+.part-picker button { min-width: 32px; min-height: 34px; border: 1px solid #d6dde6; border-radius: 8px; background: #fff; cursor: pointer; }
+.wait-dialog { width: min(460px, calc(100vw - 32px)); box-sizing: border-box; border: 0; border-radius: 14px; }
+.wait-dialog::backdrop { background: #0f172a80; }
+form + [data-open-parts], .wait-dialog button + button { margin-top: 8px; }

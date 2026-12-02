@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/css/page-caret.css">
+    <link rel="stylesheet" href="/static/css/management.css">
+    <title>{{ 'Подтверждение утилизации' if review_only else 'Реестр велосипедов' }}</title>
+</head>
+<body class="management-body">
+<main class="management-page">
+    {% if session.role == 'admin' %}
+        {% set management_section = 'registry' %}{% include 'management_nav.html' %}
+    {% else %}
+        <a href="{{ url_for('shop.home') }}">Вернуться в мастерскую</a>
+    {% endif %}
+    <h1>{{ 'Подтверждение утилизации' if review_only else 'Реестр велосипедов' }}</h1>
+    <p class="management-pilot">Тестовый режим. Заявки здесь не разрешают фактическую утилизацию и не меняют рабочий реестр.</p>
+    {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if not review_only %}
+    <section class="management-card">
+        <form class="management-form" method="get">
+            <label>Поиск по раме, госномеру или IoT <input type="search" name="q" value="{{ q }}"></label>
+            <button type="submit">Найти</button>
+        </form>
+        {% if errors %}<p role="alert">{{ errors }}</p>{% else %}<p>Найдено {{ found }} из {{ total }}</p>{% endif %}
+        {% if page > 1 %}<a href="{{ url_for('management.registry', q=q, page=page-1) }}">Предыдущие</a>{% endif %}
+        {% if found > page*100 %}<a href="{{ url_for('management.registry', q=q, page=page+1) }}">Следующие</a>{% endif %}
+    </section>
+    <section class="management-card management-table">
+        <table>
+            <thead><tr><th>Рама</th><th>Госномер / IoT</th><th>Компания</th><th>Местонахождение</th><th>Учёт / ремонт</th></tr></thead>
+            <tbody>
+            {% for row in rows %}
+            <tr>
+                <td><a href="{{ url_for('management.registry', q=row['Номер рамы']) }}">{{ row['Номер рамы'] }}</a><br>{{ row.get('Тип велосипеда') }}</td>
+                <td>{{ row.get('Госномер') or '—' }}<br>{{ row.get('IoT') or '—' }}</td>
+                <td>{{ row.get('Компания') or '—' }}</td>
+                <td>{{ row.get('Местонахождение') or '—' }}{% if row.get('Даркстор') %}<br>Дарк {{ row['Даркстор'] }}{% endif %}</td>
+                <td>{{ row.get('Статус учёта') or '—' }}<br>{{ row.get('Технический статус') or '—' }}</td>
+            </tr>
+            {% else %}<tr><td colspan="5">Нет строк для показа.</td></tr>{% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% if rows|length == 1 and rows[0].get('Статус учёта') != 'Списан' %}
+    <section class="management-card">
+        <h2>Заявка на утилизацию</h2>
+        <form class="management-form" method="post" action="{{ url_for('management.submit_disposal') }}" enctype="multipart/form-data">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="sn" value="{{ rows[0]['Номер рамы'] }}">
+            <label>Причина <textarea name="reason" maxlength="1000" required></textarea></label>
+            <label>Фото до 5 МБ <input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+            <button type="submit">Отправить на подтверждение</button>
+        </form>
+    </section>
+    {% endif %}
+    {% endif %}
+    <section class="management-card">
+        <h2>Заявки на утилизацию</h2>
+        {% for item in disposals %}
+        <article class="management-card">
+            <strong>{{ item.sn }} · {{ {'pending':'Ждёт подтверждения','approved':'Подтверждена в тесте','rejected':'Отклонена'}[item.state] }}</strong>
+            <p>{{ item.author }} · {{ item.created }} · {{ item.reason }}</p>
+            <a class="management-action" href="{{ url_for('management.disposal_photo', key=item.id) }}" target="_blank" rel="noopener">Открыть фото</a>
+            {% if item.state == 'pending' %}
+            <form class="management-form" method="post" action="{{ url_for('management.decide_disposal', key=item.id) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <label>Комментарий <input name="comment" maxlength="1000"></label>
+                <button name="decision" value="approved">Подтвердить</button>
+                <button name="decision" value="rejected">Отклонить</button>
+            </form>
+            {% else %}<p>{{ item.reviewer }} · {{ item.decided }}{% if item.decision_comment %} · {{ item.decision_comment }}{% endif %}</p>{% endif %}
+        </article>
+        {% else %}<p>Заявок пока нет.</p>{% endfor %}
+    </section>
+</main>
+</body>
+</html>

@@ -5,7 +5,7 @@ if (params.get('out') === '1') {
 }
 var savedLogin = localStorage.getItem('master_login');
 if (savedLogin && params.get('out') !== '1') {
-    window.location.href = '/auto_login/' + savedLogin;
+    document.getElementById('loginInput').value = savedLogin;
 }
 
 async function login(event) {
@@ -35,7 +35,7 @@ async function login(event) {
         if (data.success) {
             localStorage.setItem('master_login', login);
             localStorage.setItem('master_name', data.master);
-            window.location.href = '/auto_login/' + login;
+            window.location.href = data.redirect;
         } else {
             errorMsg.textContent = data.error || 'Неверный логин или пароль';
             errorMsg.classList.add('show');

@@ -101,6 +101,7 @@
         }
     </style>
     <link rel="stylesheet" href="/static/css/admin-contrast.css?v=4">
+    <link rel="stylesheet" href="/static/css/management.css">
 </head>
 <body>
 <div class="container" id="appContainer">
@@ -108,19 +109,16 @@
         <span class="last-update">🔄 {{ now }}</span>
         <a href="#" class="logout-btn" onclick="adminLogout(event)">🚪 Выйти</a>
     </h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <div class="subtitle">Назначение мастеров и отправка маршрутов</div>
     <p class="subtitle">{{ db_line }}</p>
     <div class="top-actions">
         <div class="action-group">
             <span class="action-label">Смотреть</span>
             <a class="btn btn-view" href="/admin/trunks">Багажники мастеров</a>
-            <a class="btn btn-view" href="/admin/zelenograd">Склад</a>
-            <a class="btn btn-view" href="/admin/purchase">Закупка</a>
             <button class="btn btn-view" onclick="showRoutes()">Просмотр маршрутов</button>
-            <button class="btn btn-view" type="button" onclick="openBikeSearch()">Поиск вело</button>
-            <button class="btn btn-view" type="button" onclick="openDocs()">Документы</button>
             <a class="btn btn-view" href="/admin/stats">Статистика</a>
-            <a class="btn btn-view" href="/admin/history">История мастеров</a>
+            <a class="btn btn-view" href="/admin/history">История ремонтов</a>
             <a class="btn btn-view" href="/admin/pending">Не дошло{% if pending_open %} ({{ pending_open }}){% endif %}</a>
             <a class="btn btn-view" href="/admin/suspicious">Подозрительные</a>
             <a class="btn btn-view bell-link" href="/admin/ops">
@@ -471,6 +469,6 @@
         now: '{{ now }}'
     };
 </script>
-<script src="/static/js/admin.js?v=42"></script>
+<script src="/static/js/admin.js?v=43"></script>
 </body>
 </html>

@@ -1,0 +1,242 @@
+import fcntl
+import hmac
+import json
+import os
+import re
+import secrets
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, session, url_for
+from werkzeug.security import generate_password_hash
+
+management_bp = Blueprint('management', __name__)
+MSK = timezone(timedelta(hours=3))
+ROLES = {'master': 'Выездной мастер', 'shop': 'Мастер цеха', 'shop_admin': 'Администратор', 'admin': 'Менеджмент'}
+REGISTRY_HEADERS = ('Номер рамы', 'Госномер', 'IoT', 'Тип велосипеда', 'Компания', 'Статус учёта',
+                    'Местонахождение', 'Даркстор', 'Технический статус', 'Тип аренды', 'Проверка', 'Комментарий')
+PHOTO_LIMIT = 5 * 1024 * 1024
+
+
+@contextmanager
+def locked(folder, name):
+    path = Path(folder)
+    path.mkdir(parents=True, exist_ok=True)
+    with (path / (name + '.lock')).open('a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def load_object(path):
+    try:
+        with path.open(encoding='utf-8') as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {}
+
+
+def save_object(path, data):
+    temporary = path.with_suffix('.tmp')
+    with temporary.open('w', encoding='utf-8') as handle:
+        json.dump(data, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def accounts(folder):
+    return load_object(Path(folder) / 'managed_accounts.json')
+
+
+def session_key(folder):
+    path = Path(folder) / 'flask_session.key'
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        with locked(folder, 'flask-session'):
+            if not path.exists():
+                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(descriptor, 'wb') as handle:
+                    handle.write(secrets.token_bytes(32))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            return path.read_bytes()
+
+
+def directory():
+    return Path(current_app.config['MANAGEMENT_DATA_DIR'])
+
+
+@management_bp.before_request
+def require_management():
+    if not session.get('authenticated'):
+        return redirect(url_for('login_page'))
+    review_routes = {'management.disposal_reviews', 'management.disposal_photo', 'management.decide_disposal'}
+    role = session.get('role')
+    if role != 'admin' and not (role == 'shop_admin' and request.endpoint in review_routes):
+        abort(403)
+    if request.endpoint == 'management.submit_disposal' and (request.content_length or 0) > PHOTO_LIMIT + 65536:
+        abort(413)
+    if request.method == 'POST':
+        token = session.get('management_csrf') or ''
+        if not token or not hmac.compare_digest(token.encode(), request.form.get('csrf', '').encode()):
+            abort(403)
+
+
+def csrf_token():
+    if 'management_csrf' not in session:
+        session['management_csrf'] = secrets.token_urlsafe(32)
+    return session['management_csrf']
+
+
+@management_bp.route('/admin/accounts', methods=['GET', 'POST'])
+def account_page():
+    folder = directory()
+    if request.method == 'POST':
+        name = request.form.get('name', '').strip()
+        login = request.form.get('login', '').strip().lower()
+        password = request.form.get('password', '')
+        role = request.form.get('role', '')
+        if not 2 <= len(name) <= 70 or not re.fullmatch(r"[\w .’'-]+", name) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{2,39}', login):
+            flash('Введите имя и логин длиной от 3 до 40 символов: латиница, цифры, точка, дефис или подчёркивание.')
+        elif not 8 <= len(password) <= 128 or password != password.strip():
+            flash('Пароль должен содержать от 8 до 128 символов и не начинаться или заканчиваться пробелом.')
+        elif role not in ROLES:
+            flash('Выберите роль сотрудника.')
+        else:
+            password_hash = generate_password_hash(password)
+            with locked(folder, 'managed-accounts'):
+                stored = accounts(folder)
+                reserved = current_app.config['MANAGEMENT_RESERVED_LOGINS']()
+                field_names = current_app.config['MANAGEMENT_FIELD_MASTERS']()
+                if login in stored or login in reserved:
+                    flash('Этот логин уже используется.')
+                elif role == 'master' and name.casefold() in {item.casefold() for item in field_names}:
+                    flash('У выездного мастера уже есть запись с таким именем. Укажите отличающееся имя.')
+                else:
+                    stored[login] = {'name': name, 'password_hash': password_hash, 'role': role}
+                    save_object(folder / 'managed_accounts.json', stored)
+                    flash('Учётная запись создана.')
+            return redirect(url_for('management.account_page'))
+    entries = [(login, entry['name'], ROLES[entry['role']]) for login, entry in sorted(accounts(folder).items())]
+    return render_template('management_accounts.html', roles=ROLES, entries=entries, csrf=csrf_token())
+
+
+def disposal_path():
+    return directory() / 'pilot_disposals.json'
+
+
+def registry_rows():
+    rows = current_app.config['MANAGEMENT_REGISTRY_ROWS']()
+    if not rows or tuple(rows[0][:len(REGISTRY_HEADERS)]) != REGISTRY_HEADERS:
+        raise ValueError('Не совпали заголовки реестра')
+    return [dict(zip(REGISTRY_HEADERS, row)) for row in rows[1:] if row and row[0]]
+
+
+@management_bp.get('/admin/registry')
+def registry():
+    q = request.args.get('q', '').strip()
+    query = q.casefold()
+    photo_requests = load_object(disposal_path())
+    error = ''
+    try:
+        rows = registry_rows()
+    except Exception as exc:
+        current_app.logger.warning('Реестр не прочитан: %s', exc)
+        rows = []
+        error = 'Не удалось прочитать реестр. Попробуйте позже.'
+    matches = [
+        row for row in rows if not query or any(query in row.get(key, '').casefold() for key in REGISTRY_HEADERS[:3])
+    ]
+    page = max(1, min((len(matches) + 99) // 100, request.args.get('page', 1, type=int)))
+    latest = sorted(photo_requests.values(), key=lambda item: item['created'], reverse=True)
+    return render_template('management_registry.html', rows=matches[(page-1)*100:page*100],
+                           found=len(matches), total=len(rows), page=page,
+                           q=q, errors=error, disposals=latest, csrf=csrf_token())
+
+
+@management_bp.get('/shop/disposal-reviews')
+def disposal_reviews():
+    items = sorted(load_object(disposal_path()).values(), key=lambda item: item['created'], reverse=True)
+    return render_template('management_registry.html', disposals=items, review_only=True, csrf=csrf_token())
+
+
+def photo_mime(data):
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if data.startswith(b'\xff\xd8\xff') and data.endswith(b'\xff\xd9'):
+        return 'image/jpeg'
+    if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return ''
+
+
+@management_bp.post('/admin/registry/disposal')
+def submit_disposal():
+    sn = request.form.get('sn', '').strip()
+    reason = request.form.get('reason', '').strip()
+    photo = request.files.get('photo')
+    back = url_for('management.registry', q=sn)
+    if not sn or not reason or len(reason) > 1000 or photo is None:
+        flash('Укажите раму, причину и приложите фото.')
+        return redirect(back)
+    data = photo.stream.read(PHOTO_LIMIT + 1)
+    mime = photo_mime(data)
+    if not mime or len(data) > PHOTO_LIMIT:
+        flash('Фото должно быть в формате JPG, PNG или WebP, до 5 МБ.')
+        return redirect(back)
+    try:
+        bike = next((row for row in registry_rows() if row['Номер рамы'] == sn), None)
+    except Exception:
+        bike = None
+    if not bike or bike.get('Статус учёта', '').casefold() == 'списан':
+        flash('Рама не найдена в активном учёте или велосипед уже списан.')
+        return redirect(back)
+    folder = directory()
+    with locked(folder, 'pilot-disposals'):
+        items = load_object(disposal_path())
+        if any(item['sn'] == sn and item['state'] != 'rejected' for item in items.values()):
+            flash('Заявка на эту раму уже есть.')
+            return redirect(back)
+        key = secrets.token_hex(16)
+        photos = folder / 'pilot_disposal_photos'
+        photos.mkdir(exist_ok=True)
+        with (photos / key).open('xb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        items[key] = {'id': key, 'sn': sn, 'reason': reason, 'mime': mime, 'state': 'pending',
+                      'created': datetime.now(MSK).isoformat(timespec='minutes'),
+                      'author': session['master_name'], 'author_login': session['master_login']}
+        save_object(disposal_path(), items)
+    flash('Тестовая заявка отправлена на подтверждение.')
+    return redirect(back)
+
+
+@management_bp.post('/admin/registry/disposal/<key>/decision')
+def decide_disposal(key):
+    decision = request.form.get('decision')
+    comment = request.form.get('comment', '').strip()
+    if decision not in ('approved', 'rejected') or len(comment) > 1000:
+        abort(400)
+    with locked(directory(), 'pilot-disposals'):
+        items = load_object(disposal_path())
+        item = items.get(key)
+        if not item:
+            abort(404)
+        if item['state'] == 'pending':
+            item.update(state=decision, reviewer=session['master_name'], reviewer_login=session['master_login'],
+                        decided=datetime.now(MSK).isoformat(timespec='minutes'), decision_comment=comment)
+            save_object(disposal_path(), items)
+    if session.get('role') == 'shop_admin':
+        return redirect(url_for('management.disposal_reviews'))
+    return redirect(url_for('management.registry', q=item['sn']))
+
+
+@management_bp.get('/admin/registry/disposal/<key>/photo')
+def disposal_photo(key):
+    item = load_object(disposal_path()).get(key)
+    if not item:
+        abort(404)
+    return send_file(directory() / 'pilot_disposal_photos' / item['id'], mimetype=item['mime'], max_age=0)

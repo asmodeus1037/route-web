@@ -1,0 +1,18 @@
+.management-nav { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; padding:10px; margin:12px 0; border:1px solid #cbd9ea; border-radius:12px; background:#fff; font: 600 14px/1.35 "Segoe UI",sans-serif; }
+.management-nav__group { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.management-nav a, .management-nav button { display:inline-block; padding:8px 11px; border:1px solid #c6d6eb; border-radius:8px; background:#f4f8fd; color:#153965; text-decoration:none; font:inherit; cursor:pointer; }
+.management-nav [aria-current] { border-color:#174da0; background:#174da0; color:white; }
+.management-page { max-width:1240px; margin:auto; padding:18px; color:#162c45; font:15px/1.45 "Segoe UI", sans-serif; }
+.management-body { margin:0; background:#eff4f9; }
+.management-card { padding:16px; background:#fff; border:1px solid #d5e0ed; border-radius:12px; margin-bottom:12px; }
+.management-form { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+.management-form label { display:grid; gap:4px; }
+.management-form :is(input,textarea,select,button) { font:inherit; padding:8px; border-radius:8px; border:1px solid #bdccdd; }
+.management-form button { background:#173f79; color:#fff; font-weight:650; cursor:pointer; }
+.management-table { overflow-x:auto; }
+.management-table table { width:100%; border-collapse:collapse; text-align:left; }
+.management-table :is(th,td) { border-bottom:1px solid #e4ebf3; padding:8px; vertical-align:top; }
+.management-table th { background:#eef4fb; }
+.management-muted { color:#526579; }
+.management-pilot { padding:8px 12px; border-radius:8px; background:#fff3ce; color:#65480a; }
+.management-action { display:inline-block; margin:6px 0; }

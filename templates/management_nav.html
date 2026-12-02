@@ -1,0 +1,18 @@
+<nav class="management-nav" aria-label="Разделы управления">
+    <div class="management-nav__group">
+        <a href="{{ url_for('admin_panel') }}" {% if management_section == 'field' %}aria-current="page"{% endif %}>Выездной ремонт</a>
+        <a href="{{ url_for('admin_zelenograd') }}" {% if management_section == 'stock' %}aria-current="page"{% endif %}>Склад</a>
+        <a href="{{ url_for('shop.home') }}" {% if management_section == 'shop' %}aria-current="page"{% endif %}>Мастерская</a>
+    </div>
+    <div class="management-nav__group">
+        {% if management_section == 'field' %}
+        <button type="button" onclick="openDocs()">Документы</button>
+        <button type="button" onclick="openBikeSearch()">Поиск вело</button>
+        {% else %}
+        <a href="{{ url_for('admin_panel', tool='docs') }}" target="_blank" rel="noopener">Документы</a>
+        <a href="{{ url_for('admin_panel', tool='bike-search') }}" target="_blank" rel="noopener">Поиск вело</a>
+        {% endif %}
+        <a href="{{ url_for('management.registry') }}" {% if management_section == 'registry' %}aria-current="page"{% endif %}>Реестр</a>
+        <a href="{{ url_for('management.account_page') }}" {% if management_section == 'accounts' %}aria-current="page"{% endif %}>Учётные записи</a>
+    </div>
+</nav>

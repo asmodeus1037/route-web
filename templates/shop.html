@@ -5,26 +5,59 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
     <title>Цех</title>
-    <link rel="stylesheet" href="/static/css/shop.css?v=1">
+    <link rel="stylesheet" href="/static/css/shop.css?v=3">
+    <link rel="stylesheet" href="/static/css/management.css">
 </head>
 <body>
     <div class="top">
         <div>
             <b>Цех</b>
-            <div class="meta">{{ name }}{% if role == 'shop_admin' %} · приёмка{% else %} · ремонт{% endif %}</div>
+            <div class="meta">{{ name }}{% if can_review %} · проверка{% else %} · ремонт{% endif %}</div>
         </div>
-        <a href="/logout">Выйти</a>
+        <div>{% if role == 'admin' %}<a href="/admin">Выездной сервис</a> · {% endif %}<a href="/logout">Выйти</a></div>
     </div>
-    {% if role == 'shop_admin' and sheet_error %}
-    <article class="card">
-        <div class="badge back">Таблица не записалась</div>
-        <p class="note">{{ sheet_error }}</p>
-        {% if service_email %}
-        <p class="note">В доступ к файлу добавь редактором этот адрес, не свой: {{ service_email }}</p>
-        {% endif %}
-    </article>
+    {% if role == 'admin' %}
+        {% set management_section = 'shop' %}{% include 'management_nav.html' %}
     {% endif %}
+    {% if pilot %}<p class="card management-pilot">Тестовая мастерская · работают только тестовые карточки.</p>{% endif %}
+    {% for message in get_flashed_messages() %}
+    <p class="card" role="status">{{ message }}</p>
+    {% endfor %}
+    <nav class="shop-tabs" aria-label="Мастерская">
+        {% if can_review %}<a href="{{ url_for('shop.home', view='review') }}" {% if view == 'review' %}aria-current="page"{% endif %}>Проверка</a>{% endif %}
+        <a href="{{ url_for('shop.home', view='queue') }}" {% if view == 'queue' %}aria-current="page"{% endif %}>Очередь</a>
+        <a href="{{ url_for('shop.home', view='history') }}" {% if view == 'history' %}aria-current="page"{% endif %}>{{ "Итоги" if can_review else "Статистика за месяц" }}</a>
+    </nav>
+    {% if can_review and view == 'review' %}
+    <p class="card"><a href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a></p>
+    {% endif %}
+    {% if view == 'history' %}
+    {% for title, stats in [('Вся мастерская', totals), ('Моя статистика', personal)] %}
+    <article class="card">
+        <h2>{{ title }}</h2>
+        <p>Принято велосипедов: {{ stats.approved }}{% if stats.plan %} из {{ stats.plan }} по плану{% endif %}</p>
+        {% if stats.plan %}<progress value="{{ stats.approved }}" max="{{ stats.plan }}" aria-label="Выполнение плана"></progress>
+        {% else %}<p class="meta">План не задан</p>{% endif %}
+        <p>Доработок: {{ stats.reworks }}</p>
+        {% if title == 'Моя статистика' and stats.reworks > 7 %}<p class="note">Порог 7 доработок превышен</p>{% endif %}
+    </article>
+    {% endfor %}
+    {% if can_review %}
+    {% for row in reworks %}
+    <article class="card">
+        <h2>{{ row.name }} · {{ row.cases|length }}</h2>
+        {% if row.cases|length > 7 %}<p class="note">Порог 7 доработок превышен</p>{% endif %}
+        {% for event in row.cases|reverse %}
+        <div class="past">{{ event.time }} · рама {{ event.sn }} · {{ event.who }} · {{ event.comment }}</div>
+        {% endfor %}
+    </article>
+    {% else %}
+    <p class="card">В этом месяце доработок пока нет.</p>
+    {% endfor %}
+    {% endif %}
+    {% else %}
     <form class="search" method="get" action="/shop">
+        <input type="hidden" name="view" value="{{ view }}">
         <input name="q" value="{{ query }}" placeholder="Рама, госномер или IoT">
         <button type="submit">Найти</button>
     </form>
@@ -38,59 +71,85 @@
     {% for bike in bikes %}
     <article class="card">
         {% set status = bike.status %}
-        <div class="badge {% if status == 'ОЖИДАЕТ РЕМОНТА' %}wait{% elif status == 'РЕМОНТ' %}work{% elif status == 'НА ПРОВЕРКУ' %}review{% elif status == 'НА ДОРАБОТКУ' %}back{% elif status == 'ОЖИДАЕТ ЗАПЧАСТИ' %}parts{% else %}free{% endif %}">{{ status }}</div>
+        <div class="badge {% if status == 'ОЖИДАЕТ РЕМОНТА' %}wait{% elif status == 'РЕМОНТ' %}work{% elif status == 'НА ПРОВЕРКУ' %}review{% elif status == 'НА ДОРАБОТКУ' %}back{% elif status == 'ОЖИДАЕТ ЗАПЧАСТИ' %}parts{% else %}free{% endif %}">{{ {'НА ДОРАБОТКУ': 'В РЕМОНТЕ · На доработку', 'ОЖИДАЕТ ЗАПЧАСТИ': 'ЖДЁТ ЗАПЧАСТЬ'}.get(status, status) }}</div>
         <h2>{{ bike.gos or 'без номера' }}</h2>
         <div class="meta">
             {{ bike.kind }}<br>
             Рама {{ bike.sn }}{% if bike.iot %} · IoT {{ bike.iot }}{% endif %}<br>
-            {% if bike.master %}Мастер {{ bike.master }}{% endif %}
+            {% if bike.master and status != 'НА ДОРАБОТКУ' %}Мастер {{ bike.master }}{% endif %}
         </div>
         {% if bike.reason %}<p class="note">Вывоз: {{ bike.reason }}</p>{% endif %}
         {% if bike.info %}<p class="note">{{ bike.info }}</p>{% endif %}
-        {% if role == 'shop' and status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ', 'ОЖИДАЕТ ЗАПЧАСТИ'] and bike.master != name %}
+        {% if can_repair and status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ'] %}
         <form method="post" action="/shop/take">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
+            <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
             <button class="wide" type="submit">Взять в ремонт</button>
         </form>
         {% endif %}
-        {% if role == 'shop' and bike.master == name and status in ['РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ', 'НА ДОРАБОТКУ'] %}
+        {% if can_repair and bike.owned and status in ['РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'] %}
         <form method="post" action="/shop/finish">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
+            <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
             <textarea name="comment" placeholder="Что сделано" required></textarea>
-            <div class="choices">
-                {% for part in parts %}
-                <label><input type="checkbox" name="part_{{ part }}" value="1"> {{ part }}</label>
-                {% endfor %}
+            <div class="part-picker" data-part-picker>
+                <label>Запчасти <input class="part-query" type="search" placeholder="Например, Кам" autocomplete="off"></label>
+                <div class="part-results"></div>
+                <div class="part-selected"></div>
             </div>
+            <label class="note"><input type="checkbox" name="no_parts" value="1"> Без запчастей</label>
             <button class="wide" type="submit">Сдать на проверку</button>
         </form>
         {% if status == 'РЕМОНТ' %}
-        <form method="post" action="/shop/wait-parts">
-            <input type="hidden" name="sn" value="{{ bike.sn }}">
-            <input type="hidden" name="comment" value="Нет запчасти">
-            <button class="ghost" type="submit">Нет запчасти</button>
-        </form>
+        <button class="ghost" type="button" data-open-parts>Нет запчасти</button>
+        <dialog class="wait-dialog">
+            <form method="post" action="/shop/wait-parts">
+                <input type="hidden" name="sn" value="{{ bike.sn }}">
+                <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <label>Какие запчасти нужны?
+                    <textarea name="needed_parts" placeholder="Например, камера 20 × 1" maxlength="500" required></textarea>
+                </label>
+                <button class="wide" type="submit">Ждёт запчасть</button>
+                <button class="ghost" type="button" data-close-parts>Отмена</button>
+            </form>
+        </dialog>
         {% endif %}
         {% endif %}
-        {% if role == 'shop_admin' and status == 'НА ПРОВЕРКУ' %}
+        {% if can_review and status == 'НА ПРОВЕРКУ' %}
         <div class="row">
             <form method="post" action="/shop/approve">
                 <input type="hidden" name="sn" value="{{ bike.sn }}">
+                <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
                 <button class="wide" type="submit">Принять</button>
             </form>
         </div>
         <form method="post" action="/shop/rework">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
+            <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
             <textarea name="comment" placeholder="Что исправить" required></textarea>
             <button class="ghost" type="submit">На доработку</button>
         </form>
         {% endif %}
-        {% for item in (history.get(bike.sn) or [])[-3:] %}
-        <div class="past">{{ item.time }} · {{ item.who }} · {{ item.old }} → {{ item.new }}{% if item.comment %} · {{ item.comment }}{% endif %}</div>
-        {% endfor %}
+        {% set bike_history = history.get(bike.sn) or [] %}
+        {% if bike_history %}
+        <details class="past">
+            <summary>История · {{ bike_history|length }}</summary>
+            {% for item in bike_history|reverse %}
+            <div class="past">{{ item.time }} · {{ item.who }} · {{ item.old }} → {{ item.new }}{% if item.comment %} · {{ item.comment }}{% endif %}{% if item.parts %} · {{ item.parts }}{% endif %}</div>
+            {% endfor %}
+        </details>
+        {% endif %}
     </article>
     {% else %}
     <article class="card"><div class="meta">В этом списке пусто.</div></article>
     {% endfor %}
+    {% endif %}
+    <script type="application/json" id="workshop-parts">{{ parts|tojson }}</script>
+    <script src="/static/js/shop.js?v=1"></script>
 </body>
 </html>

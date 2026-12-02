@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/static/css/page-caret.css">
+    <link rel="stylesheet" href="/static/css/management.css">
+    <title>Учётные записи</title>
+</head>
+<body class="management-body">
+<main class="management-page">
+    {% set management_section = 'accounts' %}{% include 'management_nav.html' %}
+    <h1>Учётные записи</h1>
+    {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+    <section class="management-card">
+        <h2>Создать учётную запись</h2>
+        <form class="management-form" method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label>Имя <input name="name" maxlength="70" required></label>
+            <label>Логин <input name="login" minlength="3" maxlength="40" autocapitalize="off" autocomplete="off" required></label>
+            <label>Пароль <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+            <label>Роль <select name="role" required>
+                <option value="">Выберите роль</option>
+                {% for key, label in roles.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+            </select></label>
+            <button type="submit">Создать</button>
+        </form>
+        <p class="management-muted">Администратор работает только в мастерской. Менеджмент имеет доступ ко всем разделам.</p>
+    </section>
+    <section class="management-card management-table">
+        <h2>Созданные учётные записи</h2>
+        <table>
+            <thead><tr><th>Имя</th><th>Логин</th><th>Роль</th></tr></thead>
+            <tbody>{% for login, name, role in entries %}<tr><td>{{ name }}</td><td>{{ login }}</td><td>{{ role }}</td></tr>
+            {% else %}<tr><td colspan="3">Записей пока нет.</td></tr>{% endfor %}</tbody>
+        </table>
+    </section>
+</main>
+</body>
+</html>

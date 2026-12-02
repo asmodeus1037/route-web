@@ -2251,6 +2251,9 @@ document.addEventListener('DOMContentLoaded', function() {
     else renderCurrentTab();
     refreshQueueStatus();
     setInterval(refreshQueueStatus, 15000);
+    var tool = new URLSearchParams(location.search).get('tool');
+    if (tool === 'docs') openDocs();
+    if (tool === 'bike-search') openBikeSearch();
 });
 
 function refreshQueueStatus() {

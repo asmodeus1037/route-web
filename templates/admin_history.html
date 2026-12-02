@@ -4,7 +4,7 @@
     <link rel="stylesheet" href="/static/css/page-caret.css">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>История мастеров</title>
+    <title>История ремонтов</title>
     <link rel="icon" href="/static/img/vb.jpg" type="image/jpeg">
     <style>
         * { box-sizing: border-box; }
@@ -34,23 +34,25 @@
         form { display: flex; gap: 8px; margin: 28px 0 12px; }
         input { flex: 1; border: 1px solid #cbd5e1; border-radius: 12px; padding: 12px 14px; font: inherit; }
         button { border: 0; background: #0f172a; color: #fff; border-radius: 12px; padding: 12px 16px; font-weight: 800; cursor: pointer; }
+        .table-scroll { overflow-x: auto; }
+        summary { cursor: pointer; font-weight: 700; }
         .quiet { background: #e2e8f0; color: #0f172a; margin-left: 8px; }
     </style>
 </head>
 <body>
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← К заявкам</a></div>
-    <h1>История мастеров</h1>
-    <p class="lead">Последний месяц. Сразу видно, что назначено и что сделано. Маршрут пишется кнопкой «Уведомить кураторов». {{ now }}</p>
+    <h1>История ремонтов</h1>
+    <p class="lead">Выездные ремонты за последние 30 дней. Поиск по госномеру, заявке, дарку, описанию или мастеру.</p>
     <form method="get" action="/admin/history">
         {% if master %}<input type="hidden" name="master" value="{{ master }}">{% endif %}
-        <input name="q" value="{{ query }}" placeholder="Госномер, например РЕ621Р">
+        <input name="q" value="{{ query }}" placeholder="Госномер, номер заявки или описание">
         <button type="submit">Найти</button>
     </form>
     <div class="chips">
-        <a class="chip {% if not master %}on{% endif %}" href="/admin/history">Все</a>
+        <a class="chip {% if not master %}on{% endif %}" href="{{ url_for('admin_history', q=query) }}">Все</a>
         {% for name in masters %}
-        <a class="chip {% if master == name %}on{% endif %}" href="/admin/history?master={{ name }}">{{ name }}</a>
+        <a class="chip {% if master == name %}on{% endif %}" href="{{ url_for('admin_history', master=name, q=query) }}">{{ name }}</a>
         {% endfor %}
     </div>
     {% if detail %}
@@ -90,21 +92,16 @@
             <div class="grid">
             {% set ns.day = route.date %}
             {% endif %}
-            <a class="card" href="/admin/history?master={{ route.master }}&day={{ route.date }}">
-                <b>{{ route.master }}</b>
-                <div class="nums"><span>Назначено {{ route.assigned }}</span><span class="{% if route.done < route.assigned %}bad{% else %}ok{% endif %}">Сделано {{ route.done }}</span></div>
+            <details class="card">
+                <summary>{{ route.master }} · назначено {{ route.assigned }} · сделано {{ route.done }}</summary>
                 {% if route.report_late %}<div class="note">Отчёт не написан</div>{% endif %}
-            </a>
-            <div class="card" style="grid-column:1/-1;">
                 {% for ticket in route.tickets %}
-                <div class="nums" style="justify-content:space-between;padding:6px 0;border-top:1px solid #eef2f6;">
-                    <span><b>{{ ticket.gos }}</b> · {{ ticket.desc or 'без текста' }}{% if ticket.darks %} · дарк {{ ticket.darks }}{% endif %}</span>
-                    <span class="{% if ticket.done %}ok{% else %}bad{% endif %}">{% if ticket.done %}Сделано{% else %}Не сделано{% endif %}{% if ticket.done and ticket.uid %} <button type="button" onclick="markDuplicate('{{ ticket.uid }}')">Дубль</button>{% endif %}</span>
-                </div>
-                {% else %}
-                <div class="note">В этом маршруте заявок нет.</div>
-                {% endfor %}
-            </div>
+                <p>{{ ticket.gos }} · {{ ticket.desc or 'Без описания' }}{% if ticket.darks %} · дарк {{ ticket.darks }}{% endif %}
+                    <span class="{{ 'ok' if ticket.done else 'bad' }}">{{ 'Сделано' if ticket.done else 'Не сделано' }}</span>
+                </p>
+                {% else %}<p class="note">В маршруте заявок нет.</p>{% endfor %}
+                <a class="back" href="{{ url_for('admin_history', master=route.master, day=route.date, q=query) }}">Детали маршрута</a>
+            </details>
             {% if loop.last or routes[loop.index].date != route.date %}
             </div>
             {% endif %}
@@ -113,22 +110,23 @@
         <p class="lead">За месяц маршрутов ещё нет. Они появятся после кнопки «Уведомить кураторов».</p>
     {% endif %}
     {% endif %}
-    {% if query and items %}
-    <h2>Отметки по номеру</h2>
+    <h2>Журнал работ</h2>
+    {% if items %}
+    <div class="table-scroll">
     <table>
-        <tr><th>Когда</th><th>Мастер</th><th>Госномер</th><th>Что сделал</th><th>Комментарий</th><th>Дарк</th></tr>
+        <tr><th>Когда</th><th>Мастер</th><th>Велосипед / заявка</th><th>Работа</th><th>Результат</th><th>Дарк</th></tr>
         {% for row in items %}
         <tr>
             <td>{{ row.timestamp }}</td>
             <td>{{ row.master }}</td>
-            <td>{{ row.gos or '—' }}</td>
-            <td>{{ row.label or '—' }}</td>
-            <td>{{ row.detail or '—' }}</td>
+            <td>{{ row.gos or '—' }}{% if row.uid %}<div class="note">Заявка {{ row.uid }}</div>{% endif %}</td>
+            <td>{{ row.desc or '—' }}</td>
+            <td><strong>{{ row.label or '—' }}</strong>{% if row.detail %}<div class="note">{{ row.detail }}</div>{% endif %}</td>
             <td>{{ row.darks or '—' }}</td>
         </tr>
         {% endfor %}
-    </table>
-    {% endif %}
+    </table></div>
+    {% else %}<p class="lead">Записей по этому фильтру нет.</p>{% endif %}
 </div>
 <script>
 function markDuplicate(uid) {
