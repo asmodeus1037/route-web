@@ -102,14 +102,15 @@
     </style>
     <link rel="stylesheet" href="/static/css/admin-contrast.css?v=4">
     <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-dispatch">
 <div class="container" id="appContainer">
     <h1>📋 Админ-панель 
         <span class="last-update">🔄 {{ now }}</span>
         <a href="#" class="logout-btn" onclick="adminLogout(event)">🚪 Выйти</a>
     </h1>
-    {% set management_section = 'field' %}{% include 'management_nav.html' %}
+    {% set management_section = 'field' %}{% set management_on_dispatch = true %}{% include 'management_nav.html' %}
     <div class="subtitle">Назначение мастеров и отправка маршрутов</div>
     <p class="subtitle">{{ db_line }}</p>
     <div class="top-actions">

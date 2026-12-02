@@ -5,7 +5,7 @@
         <a href="{{ url_for('shop.home') }}" {% if management_section == 'shop' %}aria-current="page"{% endif %}>Мастерская</a>
     </div>
     <div class="management-nav__group">
-        {% if management_section == 'field' %}
+        {% if management_on_dispatch %}
         <button type="button" onclick="openDocs()">Документы</button>
         <button type="button" onclick="openBikeSearch()">Поиск вело</button>
         {% else %}

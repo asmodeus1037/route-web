@@ -6,11 +6,12 @@
     <link rel="stylesheet" href="/static/css/page-caret.css">
     <link rel="stylesheet" href="/static/css/management.css">
     <title>Учётные записи</title>
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body class="management-body">
+<body class="ui ui-management management-body">
 <main class="management-page">
-    {% set management_section = 'accounts' %}{% include 'management_nav.html' %}
     <h1>Учётные записи</h1>
+    {% set management_section = 'accounts' %}{% include 'management_nav.html' %}
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     <section class="management-card">
         <h2>Создать учётную запись</h2>

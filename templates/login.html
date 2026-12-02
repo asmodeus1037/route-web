@@ -5,13 +5,14 @@
     <link rel="icon" href="/static/img/vanta.png" type="image/png">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
-    <title>Вход в маршрут</title>
+    <title>Вход в сервис</title>
     <link rel="manifest" href="/manifest.json">
     <link rel="stylesheet" href="/static/css/login.css?v=4">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-auth">
     <div class="container">
-        <div class="logo">🛵</div>
+        <div class="logo"><img src="/static/img/vanta.png" alt="Vanta"></div>
         <h1>Вход в маршрут</h1>
         <div class="subtitle">Введите данные для входа</div>
         
@@ -19,11 +20,11 @@
         
         <form id="loginForm">
             <div class="form-group">
-                <label>👤 Логин</label>
+                <label for="loginInput">Логин</label>
                 <input type="text" id="loginInput" placeholder="Введите логин" required autocomplete="username">
             </div>
             <div class="form-group">
-                <label>🔑 Пароль</label>
+                <label for="passwordInput">Пароль</label>
                 <input type="password" id="passwordInput" placeholder="Введите пароль" required autocomplete="current-password">
             </div>
             <button type="submit" class="btn-login" id="loginBtn">

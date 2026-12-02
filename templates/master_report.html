@@ -28,8 +28,9 @@
         .out { float: right; color: #64748b; font-weight: 700; text-decoration: none; }
         .back { color: #9f1239; font-weight: 800; text-decoration: none; }
     </style>
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body data-master="{{ name }}">
+<body data-master="{{ name }}" class="ui ui-field">
     <a class="back" href="/master/{{ name }}">← Назад</a>
     <a class="out" href="/logout" onclick="localStorage.removeItem('master_login');">Выйти</a>
     <h1>Отчёт за {{ day_ru }}</h1>

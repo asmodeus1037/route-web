@@ -25,11 +25,14 @@
         .dispute-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 18px 0 8px; }
         .dispute-head h2 { font-size: 18px; margin: 0; }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
     <div class="wrap">
         <a class="back" href="/admin">← К заявкам</a>
         <h1>Уведомления</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
         <p class="muted">Только поставки, вывозы, замены и замены ГАИ. Напоминание перенести госномер в ГАИ висит и с АКБ, и без, пока не нажмёте «Выполнено».</p>
         {% for item in items if item.remind and not item.remind_done %}
         <div class="remind" id="remind-{{ item.id }}">
@@ -67,7 +70,7 @@
         {% else %}
         <p class="muted">Минуса нет.</p>
         {% endfor %}
-        <table>
+        <div class="ui-table-scroll"><table>
             <tr>
                 <th>Дата</th>
                 <th>Операция</th>
@@ -99,7 +102,7 @@
             {% else %}
             <tr><td colspan="7">Пока пусто. Строка появится, когда Транзит нажмёт «Готово».</td></tr>
             {% endfor %}
-        </table>
+        </table></div>
     </div>
     <script>
     function ackOp(uid) {

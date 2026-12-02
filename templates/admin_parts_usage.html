@@ -27,10 +27,13 @@ summary { cursor: pointer; font-weight: 650; }
 .review ul { padding-left: 22px; }
 .review li { margin: 6px 0; }
 </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body><main>
+<body class="ui ui-admin-page"><main>
 <a href="{{ url_for('admin_stats') }}">← Статистика</a>
 <h1>Расход запчастей</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
 <p>Источник — «Отчет мастера». Период по дате выполнения, включая обе даты.</p>
 <form method="get">
     <label>С <input type="date" name="start" value="{{ start }}" required></label>
@@ -50,7 +53,7 @@ summary { cursor: pointer; font-weight: 650; }
 <p class="review" role="alert">{{ error }}</p>
 {% else %}
 {% if report.duplicates %}<p>Повторных строк учтено один раз: {{ report.duplicates }}.</p>{% endif %}
-<div class="scroll"><table>
+<div class="scroll ui-table-scroll"><table>
 <thead><tr><th scope="col">Запчасть</th><th scope="col">Потрачено</th><th scope="col">Заявок</th></tr></thead>
 <tbody>
 {% for part in report.summary %}

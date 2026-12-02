@@ -6,15 +6,16 @@
     <link rel="stylesheet" href="/static/css/page-caret.css">
     <link rel="stylesheet" href="/static/css/management.css">
     <title>{{ 'Подтверждение утилизации' if review_only else 'Реестр велосипедов' }}</title>
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body class="management-body">
+<body class="ui ui-management management-body">
 <main class="management-page">
+    <h1>{{ 'Подтверждение утилизации' if review_only else 'Реестр велосипедов' }}</h1>
     {% if session.role == 'admin' %}
         {% set management_section = 'registry' %}{% include 'management_nav.html' %}
     {% else %}
         <a href="{{ url_for('shop.home') }}">Вернуться в мастерскую</a>
     {% endif %}
-    <h1>{{ 'Подтверждение утилизации' if review_only else 'Реестр велосипедов' }}</h1>
     <p class="management-pilot">Тестовый режим. Заявки здесь не разрешают фактическую утилизацию и не меняют рабочий реестр.</p>
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     {% if not review_only %}
@@ -28,16 +29,16 @@
         {% if found > page*100 %}<a href="{{ url_for('management.registry', q=q, page=page+1) }}">Следующие</a>{% endif %}
     </section>
     <section class="management-card management-table">
-        <table>
+        <table class="ui-registry-table">
             <thead><tr><th>Рама</th><th>Госномер / IoT</th><th>Компания</th><th>Местонахождение</th><th>Учёт / ремонт</th></tr></thead>
             <tbody>
             {% for row in rows %}
             <tr>
-                <td><a href="{{ url_for('management.registry', q=row['Номер рамы']) }}">{{ row['Номер рамы'] }}</a><br>{{ row.get('Тип велосипеда') }}</td>
-                <td>{{ row.get('Госномер') or '—' }}<br>{{ row.get('IoT') or '—' }}</td>
-                <td>{{ row.get('Компания') or '—' }}</td>
-                <td>{{ row.get('Местонахождение') or '—' }}{% if row.get('Даркстор') %}<br>Дарк {{ row['Даркстор'] }}{% endif %}</td>
-                <td>{{ row.get('Статус учёта') or '—' }}<br>{{ row.get('Технический статус') or '—' }}</td>
+                <td data-label="Рама"><div><a href="{{ url_for('management.registry', q=row['Номер рамы']) }}">{{ row['Номер рамы'] }}</a><br>{{ row.get('Тип велосипеда') }}</div></td>
+                <td data-label="Госномер / IoT"><div>{{ row.get('Госномер') or '—' }}<br>{{ row.get('IoT') or '—' }}</div></td>
+                <td data-label="Компания"><div>{{ row.get('Компания') or '—' }}</div></td>
+                <td data-label="Где сейчас"><div>{{ row.get('Местонахождение') or '—' }}{% if row.get('Даркстор') %}<br>Дарк {{ row['Даркстор'] }}{% endif %}</div></td>
+                <td data-label="Учёт / ремонт"><div>{{ row.get('Статус учёта') or '—' }}<br>{{ row.get('Технический статус') or '—' }}</div></td>
             </tr>
             {% else %}<tr><td colspan="5">Нет строк для показа.</td></tr>{% endfor %}
             </tbody>

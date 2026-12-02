@@ -1,0 +1,309 @@
+:root {
+    --ui-ink: #17273b;
+    --ui-muted: #526880;
+    --ui-page: #f1f5fa;
+    --ui-surface: #fff;
+    --ui-line: #d3e0ed;
+    --ui-navy: #14283f;
+    --ui-navy-light: #233c57;
+    --ui-blue: #1455c9;
+    --ui-blue-dark: #1044a4;
+    --ui-tint: #f4f9ff;
+    --ui-radius: 12px;
+    --ui-shadow: 0 2px 6px #17273b0a;
+}
+
+body.ui {
+    background: var(--ui-page);
+    color: var(--ui-ink);
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    min-height: 100dvh;
+}
+
+.ui :is(a, button, input, select, textarea, summary):focus-visible {
+    outline: 2px solid #2877df;
+    outline-offset: 3px;
+}
+
+.ui :is(.management-nav, .shop-tabs, .warehouse-tabs, .switch, .chips) {
+    gap: 8px;
+}
+
+.ui .management-nav {
+    border-color: var(--ui-line);
+    box-shadow: var(--ui-shadow);
+    margin-block: 0 16px;
+}
+
+.ui .management-nav :is(a, button) {
+    color: #174874;
+    background: var(--ui-tint);
+    border-color: #b6cce1;
+}
+
+.ui .management-nav [aria-current] {
+    color: white;
+    background: var(--ui-blue);
+    border-color: var(--ui-blue);
+}
+
+.ui-admin-page > :is(.page, .container, .wrap, main),
+.ui-management > .management-page {
+    width: min(100% - 32px, 1240px);
+    max-width: none;
+    margin: 0 auto;
+    padding: 18px 0 42px;
+}
+
+.ui-dispatch #appContainer > h1,
+.ui-admin-page > :is(.page, .container, .wrap, main) > h1,
+.ui-management > .management-page > h1 {
+    box-sizing: border-box;
+    background: var(--ui-navy);
+    color: #fff;
+    font-size: clamp(20px, 2.4vw, 29px);
+    line-height: 1.15;
+    font-weight: 750;
+    padding: 15px 18px;
+    margin: 0 0 14px;
+    border-radius: var(--ui-radius);
+    overflow-wrap: anywhere;
+}
+
+.ui-admin-page > :is(.page, .container, .wrap, main) > .brand {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    background: transparent;
+    border: 0;
+    margin: 0 0 10px;
+    padding: 0;
+}
+
+.ui-admin-page > :is(.page, .container, .wrap, main) > .brand img {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+}
+
+.ui-admin-page :is(.back, .chip, .download, .warehouse-tabs a, .switch a),
+.ui-management a {
+    color: #174874;
+    text-underline-offset: 3px;
+}
+
+.ui-admin-page :is(.lead, .muted, .note, .empty),
+.ui-management .management-muted,
+.ui-shop :is(.meta, .past),
+.ui-field :is(.sub-title, .meta),
+.ui-iot :is(.sub-title, .history-time) {
+    color: var(--ui-muted);
+}
+
+.ui :is(.card, .management-card, .trunk-card, .stat-card, .darks-card, .modal-content, .empty-state, .report),
+.ui-admin-page :is(.side, .cart, .remind, .work-card),
+.ui-iot :is(.bag-mini, .history-group, .history-item) {
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    box-shadow: var(--ui-shadow);
+}
+
+.ui-admin-page .card.orange {
+    border-color: #efc29c;
+}
+
+.ui :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"],
+        input[type="date"], input[type="time"], input[type="file"], select, textarea) {
+    max-width: 100%;
+    border-color: #becfe1;
+    border-radius: 8px;
+    color: var(--ui-ink);
+    background-color: #fff;
+}
+
+.ui :is(.btn-primary, .btn-login, .wide, .load-btn, .management-form button, .add button,
+        .period button, .qty button, .search button, .copy, .refresh) {
+    border-radius: 8px;
+    background: var(--ui-blue);
+    color: white;
+}
+
+.ui :is(.btn-primary, .btn-login, .wide, .load-btn, .management-form button, .add button,
+        .period button, .qty button, .search button, .copy):hover:not(:disabled) {
+    background: var(--ui-blue-dark);
+}
+
+.ui :is(.chip.on, .switch .on, .warehouse-tabs [aria-current], .shop-tabs [aria-current], .tabs button.on, .side button.on) {
+    color: white;
+    background: var(--ui-blue);
+}
+
+.ui :is(.btn-view, .home-btn, .shop-tabs a, .warehouse-tabs a) {
+    border-radius: 8px;
+}
+
+.ui :is(.chip.on, .warehouse-tabs a[aria-current], .management-nav [aria-current]) {
+    color: #fff;
+}
+
+.ui .ui-table-scroll, .ui .table-scroll {
+    overflow-x: auto;
+    border-radius: var(--ui-radius);
+    margin-block: 12px;
+}
+
+.ui :is(.ui-table-scroll, .table-scroll, .management-table, .management-card) table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-radius);
+    background: var(--ui-surface);
+}
+
+.ui :is(.ui-table-scroll, .table-scroll, .management-table, .management-card) th {
+    padding: 10px 12px;
+    text-align: left;
+    background: #e8f1fb;
+    color: #233f5a;
+}
+
+.ui :is(.ui-table-scroll, .table-scroll, .management-table, .management-card) td {
+    padding: 9px 12px;
+    border-bottom: 1px solid #e6edf5;
+}
+
+.ui :is(.ui-table-scroll, .table-scroll, .management-table, .management-card) tr:nth-child(even) td {
+    background: #f8fbff;
+}
+
+.ui .ui-notice {
+    margin: 12px 0;
+    padding: 12px;
+    border: 1px solid #b6cce1;
+    border-radius: var(--ui-radius);
+    background: #edf5ff;
+    overflow-wrap: anywhere;
+}
+
+.ui .ui-notice--warning { background: #fff4e6; border-color: #edcc9d; }
+.ui .ui-notice summary { font-weight: 700; cursor: pointer; }
+
+body.ui-shop {
+    max-width: 1000px;
+    margin: auto;
+    padding: 12px 16px 28px;
+}
+
+.ui-shop .top {
+    background: var(--ui-navy);
+    color: white;
+    border: 0;
+    border-radius: var(--ui-radius);
+    margin: 0 0 12px;
+    z-index: 1;
+}
+
+.ui-shop .top h1 {
+    margin: 0 0 3px;
+    font-size: 23px;
+}
+
+.ui-shop .top :is(a, .meta) { color: #e2edff; }
+.ui-shop :is(.card, .search, .counts, .shop-tabs) { margin-inline: 0; }
+.ui-shop :is(.search, .counts, .shop-tabs) { padding-inline: 0; }
+.ui-shop .part-choice { border: 1px solid var(--ui-line); }
+.ui-shop .wait-dialog { color: var(--ui-ink); border-radius: var(--ui-radius); }
+
+.ui-field, .ui-iot { --bg: var(--ui-page); --text: var(--ui-ink); --text-muted: var(--ui-muted); }
+.ui-field .brand { border-bottom-color: var(--ui-navy-light); }
+.ui-field .home-btn { border-color: #b6cce1; color: #174874; }
+.ui-field .home-btn:hover { background: var(--ui-tint); }
+.ui-field .route-btn { background: var(--ui-blue); }
+.ui-field .route-btn:hover { background: var(--ui-blue-dark); }
+.ui-iot .header :is(h1, .logout-btn) { color: white; }
+.ui-iot .header { background: var(--ui-navy); border-radius: var(--ui-radius); padding: 12px 82px 12px 12px; }
+.ui-iot .header .logout-btn { top: 10px; }
+
+.ui-auth .container {
+    border: 1px solid var(--ui-line);
+    border-top: 5px solid var(--ui-navy);
+    border-radius: 16px;
+    box-shadow: 0 12px 28px #14283f14;
+    padding: 32px 26px;
+}
+
+.ui-auth .logo img {
+    width: min(156px, 100%);
+    height: auto;
+}
+
+@media (max-width: 620px) {
+    .ui-admin-page > :is(.page, .container, .wrap, main),
+    .ui-management > .management-page {
+        width: min(100% - 20px, 1240px);
+        padding-top: 10px;
+    }
+
+    .ui .management-nav { padding: 8px; }
+    .ui .management-nav :is(a, button) { padding: 8px; font-size: 13px; }
+    .ui :is(.ui-table-scroll, .table-scroll, .management-table) table { min-width: 480px; }
+    .ui-shop .search input, .ui-admin-page form input { min-width: 0; }
+    .ui-admin-page .cart { max-height: min(75dvh, 570px); }
+}
+
+@media print {
+    body.ui { background: white; }
+    .ui .management-nav { display: none; }
+}
+
+.ui-admin-page :is(.back, .brand > a) { display: inline-block; margin-bottom: 6px; }
+.ui-admin-page > :is(main, .wrap, .container) > form { margin-block: 12px; }
+.ui-admin-page > :is(main, .wrap, .container) > h1 + p { margin-bottom: 12px; }
+.ui-admin-page .remind { border-color: #efc29c; }
+.ui-admin-page .details-table { min-width: 0; }
+.ui-management .management-form > label { min-width: 0; }
+.ui-management .management-card > details > summary,
+.ui-management details.management-card > summary { cursor: pointer; color: var(--ui-navy-light); }
+.ui-management details.management-card[open] > summary { margin-bottom: 12px; }
+
+@media (max-width: 480px) {
+    .ui-management .management-form > label { flex: 1 1 100%; }
+    .ui-auth .container { padding: 26px 20px; }
+}
+
+.ui-shop .shop-tabs .shop-review-link { margin-inline-start: auto; }
+.ui-shop .shop-accept, .ui-shop .shop-accept:hover:not(:disabled) { background: #197243; }
+.ui-registry-table td:first-child a { white-space: nowrap; }
+
+@media (max-width: 620px) {
+    .ui .management-table:has(.ui-registry-table) { overflow: visible; }
+    .ui .management-table .ui-registry-table { min-width: 0; border: 0; }
+    .ui-registry-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .ui-registry-table, .ui-registry-table tbody, .ui-registry-table tr { display: block; }
+    .ui-registry-table tr { padding-block: 8px; border-bottom: 1px solid var(--ui-line); }
+    .ui .ui-registry-table td[data-label] {
+        display: grid;
+        grid-template-columns: minmax(86px, 36%) minmax(0, 1fr);
+        column-gap: 8px;
+        border: 0;
+        padding: 5px 0;
+        background: transparent;
+        overflow-wrap: anywhere;
+    }
+    .ui-registry-table td[data-label]::before { content: attr(data-label); color: var(--ui-muted); font-weight: 650; }
+    .ui-shop .shop-tabs .shop-review-link { margin-inline-start: 0; }
+}
+
+.ui-field .brand {
+    margin-inline: 0;
+    border-radius: 0 0 var(--ui-radius) var(--ui-radius);
+}

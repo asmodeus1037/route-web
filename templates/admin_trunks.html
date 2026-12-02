@@ -30,11 +30,14 @@
         .add button, .period button { height: 40px; padding: 0 14px; }
         .period a { align-self: center; font-weight: 700; color: #334155; }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
     <h1>Багажники мастеров</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p class="lead">Минус и плюс сразу меняют число. Страница не перезагружается. Запись уходит в листы «Багажник» и «Движение запчастей 2».</p>
     {% if notice %}<p class="banner">{{ notice }}</p>{% endif %}
     {% if error %}<p class="banner">{{ error }}</p>{% endif %}

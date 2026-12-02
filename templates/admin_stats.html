@@ -20,11 +20,14 @@
         th { font-size: 12px; color: #64748b; line-height: 1.25; }
         .back { display: inline-block; margin-bottom: 12px; color: #334155; font-weight: 700; }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
     <div class="wrap">
         <a class="back" href="/admin">← К заявкам</a>
         <h1>Статистика</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
         <p class="muted">Период задаёте сами. «Выполнено ремонтов» — закрытия со статусом выполнено. Среднее — часы от создания заявки до закрытия за этот период. Оценка — среднее от кураторов. {{ now }}</p>
         <form method="get" style="display:flex;gap:8px;align-items:end;margin-bottom:14px;flex-wrap:wrap;">
             <label>С <input type="date" name="start" value="{{ start }}"></label>
@@ -37,7 +40,7 @@
             <a href="{{ url_for('admin_parts_usage') }}">Расход запчастей</a>
         </div>
         <div id="masters">
-            <table>
+            <div class="ui-table-scroll"><table>
                 <tr><th>Мастер</th><th>Выполнено ремонтов</th><th>Поставлен статус «Эвакуация»</th><th>Вело отсутствовал</th><th>Заменено велосипедов</th><th>Среднее</th><th>Оценка</th></tr>
                 {% for person in people %}
                 <tr>
@@ -50,10 +53,10 @@
                     <td>{% if person.rating is not none %}{{ person.rating }}{% else %}нет оценок{% endif %}</td>
                 </tr>
                 {% endfor %}
-            </table>
+            </table></div>
         </div>
         <div id="expenses" style="display:none;">
-            <table>
+            <div class="ui-table-scroll"><table>
                 <tr><th>Дата</th><th>Мастер</th><th>Пробег</th><th>Расход</th></tr>
                 {% for row in expenses %}
                 <tr>
@@ -65,10 +68,10 @@
                 {% else %}
                 <tr><td colspan="4">Расходов пока нет.</td></tr>
                 {% endfor %}
-            </table>
+            </table></div>
         </div>
         <h2 style="margin-top:22px;">Оценки кураторов</h2>
-        <table>
+        <div class="ui-table-scroll"><table>
             <tr><th>Дата</th><th>Даркстор</th><th>Мастер</th><th>Оценка</th><th>Комментарий</th><th>Куратор</th></tr>
             {% for row in ratings %}
             <tr>
@@ -82,7 +85,7 @@
             {% else %}
             <tr><td colspan="6">Оценок пока нет. Бот спросит куратора, когда мастер закроет последнюю заявку на дарксторе.</td></tr>
             {% endfor %}
-        </table>
+        </table></div>
     </div>
     <script>
         function showStats(id, button) {

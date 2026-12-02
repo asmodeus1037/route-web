@@ -92,8 +92,9 @@
         #transferDialog { border: 0; border-radius: 14px; width: min(460px, 94vw); }
         #transferDialog::backdrop { background: #0f172a80; }
     </style>
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body data-master="{{ name }}" data-page="trunk">
+<body data-master="{{ name }}" data-page="trunk" class="ui ui-field">
     <div class="brand"><img src="/static/img/vanta.png" alt="Vanta"></div>
     <h1>Мой багажник</h1>
     <p class="muted">{{ name }} · сейчас {{ total_qty }} шт</p>

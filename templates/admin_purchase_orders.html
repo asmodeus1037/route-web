@@ -27,11 +27,14 @@
         .empty { color: #64748b; }
         @media (max-width: 720px) { a.row { grid-template-columns: 1fr 1fr; } }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin/purchase">← К закупке</a></div>
     <h1>История заказов</h1>
+    {% set management_section = 'stock' %}{% include 'management_nav.html' %}
     {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
     {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
     {% if not orders %}<p class="empty">Пока пусто. Сохрани заказ из корзины.</p>{% endif %}

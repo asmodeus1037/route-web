@@ -38,11 +38,14 @@
         summary { cursor: pointer; font-weight: 700; }
         .quiet { background: #e2e8f0; color: #0f172a; margin-left: 8px; }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← К заявкам</a></div>
     <h1>История ремонтов</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p class="lead">Выездные ремонты за последние 30 дней. Поиск по госномеру, заявке, дарку, описанию или мастеру.</p>
     <form method="get" action="/admin/history">
         {% if master %}<input type="hidden" name="master" value="{{ master }}">{% endif %}
@@ -62,7 +65,7 @@
     {% if not detail.saved_assignment %}
     <p class="lead">Это утро в маршрут не попадало: кнопку «Уведомить кураторов» тогда не нажимали.</p>
     {% endif %}
-    <table>
+    <div class="ui-table-scroll"><table>
         <tr><th>Заявка</th><th>Описание</th><th>Дарк</th><th></th></tr>
         {% for ticket in detail.tickets %}
         <tr>
@@ -74,7 +77,7 @@
         {% else %}
         <tr><td colspan="4">В этом маршруте заявок нет.</td></tr>
         {% endfor %}
-    </table>
+    </table></div>
     {% if detail.disputes %}
     <h2>Споры</h2>
     {% for dispute in detail.disputes %}

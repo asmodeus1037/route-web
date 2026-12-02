@@ -73,11 +73,14 @@
             .page { padding-bottom: 68px; }
         }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
     <h1>Закупка</h1>
+    {% set management_section = 'stock' %}{% include 'management_nav.html' %}
     <p class="lead">VIRUS и JESTON отдельно. Сохранённый заказ копируется поставщику и ложится в лист «Поставка запчастей».</p>
     {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
     {% if error %}<div class="banner err">{{ error }}</div>{% endif %}

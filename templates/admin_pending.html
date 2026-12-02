@@ -6,20 +6,28 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Не дошло</title>
     <link rel="stylesheet" href="/static/css/admin.css">
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="container">
     <p><a href="/admin">← В админку</a></p>
     <h1>Не дошло до таблицы</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p>Здесь видны операции, которые сервер ещё отправляет в Google. Если для эвакуации нужна сверка велосипеда, причина будет в строке заявки.</p>
-    {% if notice %}<p>{{ notice }}</p>{% endif %}
-    {% if error %}<p>{{ error }}</p>{% endif %}
+    {% if notice %}<p class="ui-notice" role="status">{{ notice }}</p>{% endif %}
+    {% if error %}
+    <details class="ui-notice ui-notice--warning">
+        <summary>Таблица не приняла часть записей</summary>
+        <p>{{ error }}</p>
+    </details>
+    {% endif %}
     {% if last_at and error %}<p>Последняя ошибка: {{ last_at }}</p>{% endif %}
     <form method="post">
         <button class="btn btn-view" type="submit">Отправить</button>
     </form>
     {% if rows %}
-    <table>
+    <div class="ui-table-scroll"><table>
         <tr><th>Тип</th><th>Мастер</th><th>Заявка</th><th>Что</th><th>Текст</th></tr>
         {% for row in rows %}
         <tr>
@@ -36,7 +44,7 @@
             </td>
         </tr>
         {% endfor %}
-    </table>
+    </table></div>
     {% else %}
     <p>В очереди сервера сейчас нет операций.</p>
     {% endif %}

@@ -31,12 +31,13 @@
         .legend .empty { background: #fecaca; }
     </style>
     <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
-    {% set management_section = 'stock' %}{% include 'management_nav.html' %}
     <h1>Склад</h1>
+    {% set management_section = 'stock' %}{% include 'management_nav.html' %}
     <nav class="warehouse-tabs" aria-label="Склады">
         <a href="{{ url_for('admin_zelenograd') }}" {% if warehouse == 'zelenograd' %}aria-current="page"{% endif %}>Зеленоград</a>
         <a href="{{ url_for('admin_zelenograd', warehouse='ceh') }}" {% if warehouse == 'ceh' %}aria-current="page"{% endif %}>Цех-склад</a>

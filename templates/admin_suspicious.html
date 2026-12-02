@@ -27,11 +27,14 @@
         .step b { display: block; }
         .empty { color: #64748b; }
     </style>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-admin-page">
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
     <h1>Подозрительные</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p class="lead">Сигналы для ручной проверки за 30 дней. Ищем повторные замены и повтор одной детали по госномеру с интервалом до 7 дней. Проверьте номер рамы и обстоятельства перед отметкой «Дубль».</p>
     <h2>Повторная замена</h2>
     {% if evacuations %}

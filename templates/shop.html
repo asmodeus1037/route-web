@@ -7,14 +7,15 @@
     <title>Цех</title>
     <link rel="stylesheet" href="/static/css/shop.css?v=3">
     <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
 </head>
-<body>
+<body class="ui ui-shop">
     <div class="top">
         <div>
-            <b>Цех</b>
+            <h1>Мастерская</h1>
             <div class="meta">{{ name }}{% if can_review %} · проверка{% else %} · ремонт{% endif %}</div>
         </div>
-        <div>{% if role == 'admin' %}<a href="/admin">Выездной сервис</a> · {% endif %}<a href="/logout">Выйти</a></div>
+        <a href="/logout">Выйти</a>
     </div>
     {% if role == 'admin' %}
         {% set management_section = 'shop' %}{% include 'management_nav.html' %}
@@ -27,10 +28,10 @@
         {% if can_review %}<a href="{{ url_for('shop.home', view='review') }}" {% if view == 'review' %}aria-current="page"{% endif %}>Проверка</a>{% endif %}
         <a href="{{ url_for('shop.home', view='queue') }}" {% if view == 'queue' %}aria-current="page"{% endif %}>Очередь</a>
         <a href="{{ url_for('shop.home', view='history') }}" {% if view == 'history' %}aria-current="page"{% endif %}>{{ "Итоги" if can_review else "Статистика за месяц" }}</a>
+        {% if can_review and view == 'review' %}
+        <a class="shop-review-link" href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a>
+        {% endif %}
     </nav>
-    {% if can_review and view == 'review' %}
-    <p class="card"><a href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a></p>
-    {% endif %}
     {% if view == 'history' %}
     {% for title, stats in [('Вся мастерская', totals), ('Моя статистика', personal)] %}
     <article class="card">
@@ -124,7 +125,7 @@
                 <input type="hidden" name="sn" value="{{ bike.sn }}">
                 <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
-                <button class="wide" type="submit">Принять</button>
+                <button class="wide shop-accept" type="submit">Принять</button>
             </form>
         </div>
         <form method="post" action="/shop/rework">
