@@ -9,7 +9,7 @@ import threading
 import fcntl
 from contextlib import contextmanager
 import requests
-from flask import Response, Flask, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
+from flask import Response, Flask, abort, flash, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
 from datetime import datetime, timedelta
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 app = Flask(__name__)
 from shop import SHOP_BOOK_ID, linked_registry, shop_bp, shop_status
 from workshop_import import REGISTRY_HEADERS, legacy_workshop_tables
-from management import accounts, management_bp, session_key, sync_test_workbooks
+from management import accounts, csrf_token, management_bp, session_key, sync_test_workbooks
 app.register_blueprint(shop_bp)
 app.register_blueprint(management_bp)
 
@@ -6653,6 +6653,13 @@ def admin_history_hide_dispute(uid):
         save_ops(items)
     return jsonify({'success': True})
 
+def evacuation_can_correct(task):
+    return (task.get('data', {}).get('evacuation_delivery') and not task.get('delivery_steps')
+            and (task.get('delivery_error') or '').startswith(
+                ('В «Общее» нужен один велосипед', 'Забрали: рама', 'Отдали: рама')
+            ))
+
+
 def pending_delivery_rows():
     queue_data = _load_queue()
     rows = []
@@ -6670,6 +6677,8 @@ def pending_delivery_rows():
                 ' / '.join(str(data[key].get(field) or '—') for field in ('serial', 'gos', 'iot'))
                 for key in ('old_data', 'new_data') if data.get('evacuation_delivery')
             ],
+            'edit_id': task.get('qid') if evacuation_can_correct(task) else '',
+            'bike_data': [data.get(key, {}) for key in ('old_data', 'new_data')],
         })
     for row in pending_shift_items():
         item = row.get('item') or {}
@@ -6704,7 +6713,61 @@ def admin_pending():
     rows, last_error, last_at = pending_delivery_rows()
     if not error and last_error and rows:
         error = last_error
-    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at)
+    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
+                           correction_csrf=csrf_token())
+
+
+@app.post('/admin/pending/evacuation')
+@login_required
+def correct_pending_evacuation():
+    if session.get('role') != 'admin':
+        abort(403)
+    if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+        abort(403)
+    back = url_for('admin_pending')
+    bikes = {key + '_data': {field: request.form.get(key + '_' + field, '').strip()
+                             for field in ('serial', 'gos', 'iot')} for key in ('old', 'new')}
+    notes = request.form.get('notes', '').strip()
+    if any(not value or len(value) > 80 for bike in bikes.values() for value in bike.values()) or not 1 <= len(notes) <= 500:
+        flash('Заполните данные обеих рам и коротко опишите, что сверили.')
+        return redirect(back)
+    for bike in bikes.values():
+        bike.update(serial=re.sub(r'\s+', '', bike['serial']).upper(), gos=normalize_gos(bike['gos']),
+                    iot=ensure_iot_prefix(normalize_iot(bike['iot'])))
+    if any(not value for bike in bikes.values() for value in bike.values()):
+        flash('Проверьте номер рамы, госномер и IoT.')
+        return redirect(back)
+    try:
+        verified_evacuation_rows(load_removal_sheet().get('A:J'), bikes['old_data'], bikes['new_data'])
+        with data_file_lock('queue-flush', blocking=False) as acquired:
+            if not acquired:
+                flash('Сервер отправляет очередь. Повторите исправление через несколько секунд.')
+                return redirect(back)
+            with data_file_lock('queue'):
+                queue_data = _load_queue()
+                qid = request.form.get('qid')
+                task = next((item for item in queue_data['tasks'] if item.get('qid') == qid), None)
+                data = (task or {}).get('data') or {}
+                if not task or not evacuation_can_correct(task):
+                    flash('Статус отправки уже изменился. Проверьте очередь.')
+                    return redirect(back)
+                record = {'uid': task['uid'], 'qid': qid, 'actor': session.get('master_login'),
+                          'at': get_msk_now().isoformat(), 'reason': notes, 'before': {key: data[key] for key in bikes},
+                          'after': bikes}
+                with open(os.path.join(CACHE_DIR, 'evacuation_corrections.jsonl'), 'a', encoding='utf-8') as journal:
+                    journal.write(json.dumps(record, ensure_ascii=False) + '\n')
+                    journal.flush()
+                    os.fsync(journal.fileno())
+                data.update(bikes, confirmed_identity=True)
+                task.update(delivery_error='', delivery_retry_at=0)
+                _save_queue(queue_data)
+        flash('Исправление сохранено. Сервер повторит отправку.')
+    except ValueError as exc:
+        flash(str(exc))
+    except Exception as exc:
+        logger.warning('Исправление эвакуации: %s', type(exc).__name__)
+        flash('Не удалось сверить или сохранить исправление. Попробуйте позже.')
+    return redirect(back)
 
 def split_part_names(text):
     raw = str(text or '').strip()
@@ -8611,25 +8674,36 @@ def api_get_bike_data():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
-def export_removal_reason(old_data, reason, date=None):
-    """Причина эвакуации в лист «Общее», столбец J. Сначала IoT и госномер, иначе только IoT."""
+def load_removal_sheet():
+    return get_gspread_client().open_by_key(LEGACY_WORKSHOP_ID).get_worksheet_by_id(1658833390)
+
+
+def verified_evacuation_rows(rows, old_data, new_data):
+    header = rows[0] if rows else []
+    serial_col = sheet_col(header, ['s/n', 'номер рамы'], -1)
+    iot_col = sheet_col(header, ['iot', 'номер iot'], -1)
+    if serial_col < 0 or iot_col < 0:
+        raise ValueError('В «Общее» не найдены колонки номера рамы и IoT.')
+    matched = []
+    for label, bike in (('Забрали', old_data), ('Отдали', new_data)):
+        serial = re.sub(r'\s+', '', bike['serial']).upper()
+        iot = ensure_iot_prefix(normalize_iot(bike['iot']))
+        by_frame = [index for index, row in enumerate(rows[1:], 2)
+                    if re.sub(r'\s+', '', _sheet_cell(row, serial_col)).upper() == serial]
+        by_module = [index for index, row in enumerate(rows[1:], 2)
+                     if ensure_iot_prefix(normalize_iot(_sheet_cell(row, iot_col))) == iot]
+        if not serial or not iot or len(by_frame) != 1 or by_frame != by_module:
+            raise ValueError(f'{label}: рама {bike["serial"]} и IoT {bike["iot"]} должны однозначно совпадать в «Общее».')
+        matched.append(by_frame[0])
+    if matched[0] == matched[1]:
+        raise ValueError('Для замены нужны две разные рамы.')
+    return matched
+
+
+def export_removal_reason(old_data, reason, date=None, confirmed_replacement=None):
+    """Записывает причину эвакуации в столбец J."""
     try:
-        book = get_gspread_client().open_by_key('1BoZ7GFmL2q56bjqt1CFVV_PeqnKVaeb3anTJkf0s6xA')
-        sheet = None
-        for item in book.worksheets():
-            title = (item.title or '').strip().lower()
-            try:
-                gid = int(item.id)
-            except Exception:
-                gid = item.id
-            if title == 'общее' or gid == 1658833390:
-                sheet = item
-                break
-        if sheet is None:
-            if date:
-                raise RuntimeError('Лист «Общее» не найден')
-            logger.warning('Лист «Общее» не найден')
-            return
+        sheet = load_removal_sheet()
         rows = sheet.get('A:J')
         if len(rows) < 2:
             if date:
@@ -8683,7 +8757,9 @@ def export_removal_reason(old_data, reason, date=None):
             if has_iot and only_iot is None:
                 only_iot = index
         target = both or only_iot
-        if date:
+        if confirmed_replacement:
+            target, _ = verified_evacuation_rows(rows, old_data, confirmed_replacement)
+        elif date:
             matches = [
                 index for index, row in enumerate(rows[1:], start=2)
                 if cell_match(row, iot_cols, 'iot') and cell_match(row, gos_cols, 'gos')
@@ -8705,7 +8781,7 @@ def export_removal_reason(old_data, reason, date=None):
             line = current
         if line != current:
             sheet.update(values=[[line]], range_name=f'J{target}', value_input_option='USER_ENTERED')
-        how = 'IoT и госномер' if both else 'только IoT'
+        how = 'подтверждённые рама и IoT' if confirmed_replacement else ('IoT и госномер' if both else 'только IoT')
         logger.info(f'Причина эвакуации записана в «Общее», строка {target}, поиск: {how}')
     except Exception as e:
         if date:
@@ -8724,8 +8800,10 @@ def write_evacuation_to_sheet(task):
         bike['iot'] = ensure_iot_prefix(bike.get('iot'))
 
     completed = set(task.get('delivery_steps') or [])
+    confirmed = new_data if data.get('confirmed_identity') else None
     steps = (
-        ('reason', lambda: export_removal_reason(old_data, data['reason'], date=data['date'])),
+        ('reason', lambda: export_removal_reason(old_data, data['reason'], date=data['date'],
+                                                confirmed_replacement=confirmed)),
         ('inventory', lambda: append_bike_swap(address, darks, old_data, new_data, master,
                                               uid, 'Эвакуация', require_delivery=True)),
         ('report', lambda: write_swap_report(uid, master, darks, address, old_data, new_data, 'Эвакуация')),
