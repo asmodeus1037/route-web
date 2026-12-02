@@ -6566,7 +6566,8 @@ def admin_history_hide_dispute(uid):
 def evacuation_can_correct(task):
     return (task.get('data', {}).get('evacuation_delivery') and not task.get('delivery_steps')
             and (task.get('delivery_error') or '').startswith(
-                ('В «Общее» нужен один велосипед', 'Забрали: рама', 'Отдали: рама')
+                ('В «Общее» нужен один велосипед', 'Забрали: рама', 'Отдали: рама',
+                 'Забрали: IoT', 'Отдали: IoT')
             ))
 
 
@@ -6621,10 +6622,20 @@ def admin_pending():
         except Exception as exc:
             error = 'Google не принял: ' + str(exc)[:240]
     rows, last_error, last_at = pending_delivery_rows()
+    if any(row.get('edit_id') for row in rows):
+        try:
+            inventory = load_removal_sheet().get('A:J')
+            for row in rows:
+                if row.get('edit_id'):
+                    row['suggested_frames'] = [
+                        suggested_evacuation_frame(inventory, bike) for bike in row['bike_data']
+                    ]
+        except Exception as exc:
+            logger.warning('Подсказки для сверки эвакуации: %s', type(exc).__name__)
     if not error and last_error and rows:
         error = last_error
     return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
-                           correction_csrf=csrf_token())
+                           correction_csrf=csrf_token(), open_correction=request.args.get('correction', ''))
 
 
 @app.post('/admin/pending/evacuation')
@@ -6634,12 +6645,13 @@ def correct_pending_evacuation():
         abort(403)
     if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
         abort(403)
-    back = url_for('admin_pending')
+    qid = request.form.get('qid', '')[:160]
+    back = url_for('admin_pending', correction=qid)
     bikes = {key + '_data': {field: request.form.get(key + '_' + field, '').strip()
                              for field in ('serial', 'gos', 'iot')} for key in ('old', 'new')}
-    notes = request.form.get('notes', '').strip()
-    if any(not value or len(value) > 80 for bike in bikes.values() for value in bike.values()) or not 1 <= len(notes) <= 500:
-        flash('Заполните данные обеих рам и коротко опишите, что сверили.')
+    notes = request.form.get('notes', '').strip() or 'Подтверждена сверка рам и IoT с рабочим учётом'
+    if any(not value or len(value) > 80 for bike in bikes.values() for value in bike.values()) or len(notes) > 500:
+        flash('Заполните раму, госномер и IoT для обоих велосипедов.')
         return redirect(back)
     for bike in bikes.values():
         bike.update(serial=re.sub(r'\s+', '', bike['serial']).upper(), gos=normalize_gos(bike['gos']),
@@ -6655,7 +6667,6 @@ def correct_pending_evacuation():
                 return redirect(back)
             with data_file_lock('queue'):
                 queue_data = _load_queue()
-                qid = request.form.get('qid')
                 task = next((item for item in queue_data['tasks'] if item.get('qid') == qid), None)
                 data = (task or {}).get('data') or {}
                 if not task or not evacuation_can_correct(task):
@@ -6671,7 +6682,17 @@ def correct_pending_evacuation():
                 data.update(bikes, confirmed_identity=True)
                 task.update(delivery_error='', delivery_retry_at=0)
                 _save_queue(queue_data)
-        flash('Исправление сохранено. Сервер повторит отправку.')
+        try:
+            flush_queue()
+        except Exception as exc:
+            logger.warning('Отправка исправленной эвакуации: %s', type(exc).__name__)
+        pending = next((item for item in _load_queue()['tasks'] if item.get('qid') == qid), None)
+        if pending is None:
+            flash('Эвакуация записана в таблицы.')
+        elif pending.get('delivery_error'):
+            flash('Исправление сохранено. Отправка пока не завершилась. ' + pending['delivery_error'])
+        else:
+            flash('Исправление сохранено. Сервер продолжит отправку.')
     except ValueError as exc:
         flash(str(exc))
     except Exception as exc:
@@ -8588,21 +8609,40 @@ def load_removal_sheet():
     return get_gspread_client().open_by_key('1BoZ7GFmL2q56bjqt1CFVV_PeqnKVaeb3anTJkf0s6xA').get_worksheet_by_id(1658833390)
 
 
-def verified_evacuation_rows(rows, old_data, new_data):
+def evacuation_identity_matches(rows, bike):
     header = rows[0] if rows else []
     serial_col = sheet_col(header, ['s/n', 'номер рамы'], -1)
     iot_col = sheet_col(header, ['iot', 'номер iot'], -1)
     if serial_col < 0 or iot_col < 0:
         raise ValueError('В «Общее» не найдены колонки номера рамы и IoT.')
+    serial = re.sub(r'\s+', '', bike.get('serial', '')).upper()
+    iot = ensure_iot_prefix(normalize_iot(bike.get('iot', '')))
+    by_frame = [index for index, row in enumerate(rows[1:], 2)
+                if serial and re.sub(r'\s+', '', _sheet_cell(row, serial_col)).upper() == serial]
+    by_module = [index for index, row in enumerate(rows[1:], 2)
+                 if iot and ensure_iot_prefix(normalize_iot(_sheet_cell(row, iot_col))) == iot]
+    return serial_col, by_frame, by_module
+
+
+def suggested_evacuation_frame(rows, bike):
+    serial_col, by_frame, by_module = evacuation_identity_matches(rows, bike)
+    if by_frame or len(by_module) != 1:
+        return ''
+    candidate = _sheet_cell(rows[by_module[0] - 1], serial_col)
+    if not candidate:
+        return ''
+    _, checked_frame, _ = evacuation_identity_matches(rows, {**bike, 'serial': candidate})
+    return candidate if checked_frame == by_module else ''
+
+
+def verified_evacuation_rows(rows, old_data, new_data):
     matched = []
     for label, bike in (('Забрали', old_data), ('Отдали', new_data)):
-        serial = re.sub(r'\s+', '', bike['serial']).upper()
-        iot = ensure_iot_prefix(normalize_iot(bike['iot']))
-        by_frame = [index for index, row in enumerate(rows[1:], 2)
-                    if re.sub(r'\s+', '', _sheet_cell(row, serial_col)).upper() == serial]
-        by_module = [index for index, row in enumerate(rows[1:], 2)
-                     if ensure_iot_prefix(normalize_iot(_sheet_cell(row, iot_col))) == iot]
-        if not serial or not iot or len(by_frame) != 1 or by_frame != by_module:
+        _, by_frame, by_module = evacuation_identity_matches(rows, bike)
+        if len(by_frame) != 1 or by_frame != by_module:
+            candidate = suggested_evacuation_frame(rows, bike)
+            if candidate:
+                raise ValueError(f'{label}: IoT {bike["iot"]} числится за рамой {candidate}. Введено {bike["serial"]}.')
             raise ValueError(f'{label}: рама {bike["serial"]} и IoT {bike["iot"]} должны однозначно совпадать в «Общее».')
         matched.append(by_frame[0])
     if matched[0] == matched[1]:
