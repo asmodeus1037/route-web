@@ -2,10 +2,12 @@ import json
 import logging
 import os
 import fcntl
+import re
 import secrets
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
+from workshop_import import frame_key, iot_key
 
 SHOP_BOOK_ID = '1g_TmLwaSeEDjYEp_fAzxhbEbsHxup79LcmQ2M7kB00g'
 MSK = timezone(timedelta(hours=3))
@@ -105,13 +107,22 @@ def save_state(state, sync=True):
 
 def find_bike(state, sn):
     for bike in state.get('bikes') or []:
-        if bike.get('sn') == sn:
+        if frame_key(bike.get('sn', '')) == frame_key(sn):
             return bike
     return None
 
 
 def shop_status(bike):
     return 'НА ДОРАБОТКУ' if bike.get('rework_pending') else bike.get('status') or ''
+
+
+def linked_registry(state):
+    rows = {key: dict(row) for key, row in state.get('registry', {}).items()}
+    for bike in state.get('bikes', []):
+        row = rows.get(frame_key(bike['sn']))
+        if row is not None:
+            row['Технический статус'] = 'РЕМОНТ' if bike.get('rework_pending') else bike['status']
+    return list(rows.values())
 
 
 def add_event(state, bike, new_status, who, comment='', parts=''):
@@ -240,10 +251,7 @@ def home():
     can_review = session.get('role') in REVIEWERS
     can_repair = session.get('role') in REPAIRERS
     view = request.args.get('view') or ('review' if can_review else 'queue')
-    csrf = session.get('shop_csrf')
-    if not csrf:
-        csrf = secrets.token_urlsafe(32)
-        session['shop_csrf'] = csrf
+    csrf = shop_csrf()
     query = (request.args.get('q') or '').strip()
     bikes = []
     counts = {}
@@ -270,7 +278,9 @@ def home():
                            role=session['role'], name=session.get('display_name') or session['master_name'], query=query, view=view,
                            csrf=csrf, can_review=can_review, can_repair=can_repair,
                            totals=totals, personal=personal, reworks=reworks if can_review else [],
-                           pilot=current_app.config.get('SHOP_PILOT'))
+                           pilot=current_app.config.get('SHOP_PILOT'),
+                           pending_iot={item['sn'] for item in state.get('iot_requests', {}).values()
+                                        if item['decision'] == 'pending'})
 
 
 def submitted_bike(state, statuses):
@@ -390,3 +400,97 @@ def approve():
 @shop_bp.route('/shop/rework', methods=['POST'])
 def rework():
     return review('НА ДОРАБОТКУ', (request.form.get('comment') or '').strip())
+
+
+@shop_bp.post('/shop/iot')
+def request_iot():
+    if not current_app.config.get('SHOP_PILOT') or session.get('role') not in REVIEWERS | REPAIRERS:
+        abort(403)
+    sn = request.form.get('sn', '').strip()
+    if session.get('role') == 'admin' and request.form.get('back') == 'registry':
+        back = url_for('management.registry', q=sn)
+    else:
+        back = url_for('shop.home', view='queue', q=sn)
+    new = request.form.get('iot', '').strip().upper()
+    reason = request.form.get('reason', '').strip()
+    if not re.fullmatch(r'[A-Z0-9][A-Z0-9-]{1,39}', new) or not 1 <= len(reason) <= 500:
+        flash('Укажите номер IoT и причину замены.')
+        return redirect(back)
+    with shop_lock():
+        state = load_state()
+        bike = find_bike(state, sn)
+        row = state.get('registry', {}).get(frame_key(sn))
+        if row is None and bike is None:
+            abort(404)
+        if session.get('role') not in REVIEWERS and (not bike or not owns_bike(bike) or
+                                                   shop_status(bike) not in ('РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ')):
+            abort(403)
+        if row and row.get('Статус учёта', '').casefold() not in ('', 'активный', 'активен'):
+            abort(409)
+        sn = row['Номер рамы'] if row else bike['sn']
+        old = row['IoT'] if row else bike.get('iot', '')
+        items = state.setdefault('iot_requests', {})
+        if iot_key(old) == iot_key(new):
+            flash('Этот номер уже указан у велосипеда.')
+        elif any(item['sn'] == sn and item['decision'] == 'pending' for item in items.values()):
+            flash('По этой раме уже есть заявка на замену IoT.')
+        else:
+            key = secrets.token_hex(16)
+            items[key] = {'id': key, 'sn': sn, 'old': old, 'new': new, 'reason': reason,
+                          'author': session['master_name'], 'author_id': session.get('account_id') or session['master_login'],
+                          'created': now_text(), 'decision': 'pending'}
+            save_state(state)
+            flash('Замена IoT отправлена на подтверждение.')
+    return redirect(back)
+
+
+@shop_bp.route('/shop/iot-reviews', methods=['GET', 'POST'])
+def iot_reviews():
+    if not current_app.config.get('SHOP_PILOT') or session.get('role') not in REVIEWERS:
+        abort(403)
+    back = url_for('shop.iot_reviews')
+    with shop_lock():
+        state = load_state()
+        items = state.setdefault('iot_requests', {})
+        if request.method == 'POST':
+            decision = request.form.get('decision')
+            item = items.get(request.form.get('id'))
+            if not item or decision not in ('approved', 'rejected'):
+                abort(400)
+            if item['decision'] != 'pending':
+                flash('Эта заявка уже рассмотрена.')
+                return redirect(back)
+            reviewer_id = session.get('account_id') or session['master_login']
+            if decision == 'approved':
+                if reviewer_id == item['author_id']:
+                    flash('Замену должен подтвердить другой администратор или менеджер.')
+                    return redirect(back)
+                sn = frame_key(item['sn'])
+                registry = state.get('registry', {})
+                row = registry.get(sn)
+                bike = find_bike(state, sn)
+                current = row['IoT'] if row else (bike or {}).get('iot', '')
+                if (not row and not bike) or iot_key(current) != iot_key(item['old']):
+                    flash('Текущая привязка изменилась. Отклоните заявку и создайте новую.')
+                    return redirect(back)
+                new_key = iot_key(item['new'])
+                occupied = any(key != sn and iot_key(other['IoT']) == new_key for key, other in registry.items())
+                if occupied or any(frame_key(other['sn']) != sn and iot_key(other.get('iot', '')) == new_key
+                                   for other in state.get('bikes', [])):
+                    flash('Этот IoT уже привязан к другой раме.')
+                    return redirect(back)
+                if row is not None:
+                    row['IoT'] = item['new']
+                if bike is not None:
+                    bike['iot'] = item['new']
+            item.update(decision=decision, reviewer=session['master_name'], reviewer_id=reviewer_id, decided=now_text())
+            save_state(state)
+            flash('Решение по замене IoT сохранено.')
+            return redirect(back)
+    return render_template('shop_iot_reviews.html', items=list(reversed(list(items.values()))), csrf=shop_csrf())
+
+
+def shop_csrf():
+    if 'shop_csrf' not in session:
+        session['shop_csrf'] = secrets.token_urlsafe(32)
+    return session['shop_csrf']

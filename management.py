@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -10,12 +11,12 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import generate_password_hash
+from shop import add_event, find_bike, linked_registry, load_state, save_state, shop_lock, shop_csrf
+from workshop_import import REGISTRY_HEADERS, frame_key, import_logs, prepare_import
 
 management_bp = Blueprint('management', __name__)
 MSK = timezone(timedelta(hours=3))
 ROLES = {'master': 'Выездной мастер', 'shop': 'Мастер цеха', 'shop_admin': 'Администратор', 'admin': 'Менеджмент'}
-REGISTRY_HEADERS = ('Номер рамы', 'Госномер', 'IoT', 'Тип велосипеда', 'Компания', 'Статус учёта',
-                    'Местонахождение', 'Даркстор', 'Технический статус', 'Тип аренды', 'Проверка', 'Комментарий')
 PHOTO_LIMIT = 5 * 1024 * 1024
 
 
@@ -209,11 +210,117 @@ def disposal_path():
     return directory() / 'pilot_disposals.json'
 
 
-def registry_rows():
+def registry_snapshot():
+    if current_app.config.get('SHOP_PILOT'):
+        with shop_lock():
+            state = load_state()
+        if 'registry' in state:
+            return linked_registry(state), True
     rows = current_app.config['MANAGEMENT_REGISTRY_ROWS']()
     if not rows or tuple(rows[0][:len(REGISTRY_HEADERS)]) != REGISTRY_HEADERS:
         raise ValueError('Не совпали заголовки реестра')
-    return [dict(zip(REGISTRY_HEADERS, row)) for row in rows[1:] if row and row[0]]
+    return [dict(zip(REGISTRY_HEADERS, row)) for row in rows[1:] if row and row[0]], False
+
+
+@management_bp.post('/admin/registry/workshop')
+def send_to_workshop():
+    if not current_app.config.get('SHOP_PILOT'):
+        abort(404)
+    sn = frame_key(request.form.get('sn', ''))
+    reason = request.form.get('reason', '').strip()
+    back = url_for('management.registry', q=sn)
+    if not 1 <= len(reason) <= 500:
+        flash('Опишите, что нужно проверить или отремонтировать.')
+        return redirect(back)
+    with shop_lock():
+        state = load_state()
+        row = state.get('registry', {}).get(sn)
+        if not row or row.get('Статус учёта', '').casefold() not in ('', 'активный', 'активен'):
+            flash('Велосипед должен быть в активном учёте тестового реестра.')
+            return redirect(back)
+        bike = find_bike(state, sn)
+        if bike and bike['status'] != 'СВОБОДЕН':
+            flash('Этот велосипед уже есть в очереди мастерской.')
+            return redirect(back)
+        if bike is None:
+            bike = {'sn': row['Номер рамы'], 'iot': row['IoT'], 'gos': row['Госномер'], 'kind': row['Тип велосипеда']}
+            state['bikes'].append(bike)
+        for key in ('repair_id', 'attempt', 'master', 'master_id', 'checker', 'info', 'needed_parts'):
+            bike.pop(key, None)
+        bike['reason'] = reason
+        add_event(state, bike, 'ОЖИДАЕТ РЕМОНТА', session['master_name'], reason)
+        save_state(state)
+    flash('Велосипед добавлен в тестовую очередь мастерской.')
+    return redirect(back)
+
+
+def import_digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+@management_bp.route('/admin/registry/import', methods=['GET', 'POST'])
+def import_workshop():
+    if not current_app.config.get('SHOP_PILOT'):
+        abort(404)
+    mode = request.form.get('source', 'test')
+    if mode not in ('test', 'legacy'):
+        abort(400)
+    report = None
+    error = ''
+    if request.method == 'POST':
+        try:
+            raw = current_app.config['WORKSHOP_IMPORT_ROWS'](mode)
+            rows, repairs, errors, warnings = prepare_import(raw['registry'], raw['repairs'], legacy=mode == 'legacy')
+            history, uses = import_logs(raw, rows)
+            with shop_lock():
+                state = load_state()
+                fingerprint = import_digest([mode, raw, state])
+                can_apply = not errors or (mode == 'test' and not any(item.startswith('Реестр,') for item in errors))
+                if request.form.get('action') == 'apply':
+                    if not can_apply or not hmac.compare_digest(fingerprint, request.form.get('fingerprint', '')):
+                        flash('Данные изменились или есть ошибки. Проверьте обновлённую сверку.')
+                    else:
+                        folder = directory() / 'pilot_import_backups'
+                        folder.mkdir(exist_ok=True)
+                        key = datetime.now(MSK).strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(4)
+                        save_object(folder / (key + '.json'), {'previous': state, 'sources': raw, 'mode': mode})
+                        for bike in repairs.values():
+                            bike['revision'] = secrets.randbits(48)
+                        save_state({'registry': rows, 'bikes': list(repairs.values()), 'history': history, 'uses': uses,
+                                    'imported_at': datetime.now(MSK).isoformat(timespec='seconds'),
+                                    'import_id': key})
+                        message = 'Тестовый реестр и очередь загружены. Предыдущий тест сохранён в резервной копии.'
+                        if errors:
+                            message += f' Пропущено спорных строк мастерской: {len(errors)}.'
+                        flash(message)
+                        return redirect(url_for('management.registry'))
+            report = {'rows': len(rows), 'repairs': len(repairs), 'errors': errors, 'warnings': warnings,
+                      'history': len(history), 'uses': len(uses), 'fingerprint': fingerprint, 'can_apply': can_apply}
+        except ValueError as exc:
+            error = str(exc)
+        except Exception as exc:
+            current_app.logger.warning('Импорт мастерской: %s', type(exc).__name__)
+            error = 'Не удалось прочитать исходные таблицы или сохранить тест. Проверьте доступ и повторите.'
+    return render_template('workshop_import.html', csrf=csrf_token(), report=report, error=error, mode=mode)
+
+
+@management_bp.post('/admin/registry/export-test')
+def export_test():
+    if not current_app.config.get('SHOP_PILOT'):
+        abort(404)
+    try:
+        with locked(directory(), 'workshop-test-export'):
+            with shop_lock():
+                state = load_state()
+            if 'registry' not in state:
+                flash('Сначала загрузите тестовый реестр.')
+                return redirect(url_for('management.registry'))
+            current_app.config['WORKSHOP_TEST_EXPORT'](state)
+        flash('Тестовые листы реестра и мастерской обновлены.')
+    except Exception as exc:
+        current_app.logger.warning('Выгрузка тестовых листов: %s', type(exc).__name__)
+        flash('Выгрузка в Google не завершилась. Данные в сервисе сохранены, выгрузку можно повторить.')
+    return redirect(url_for('management.registry'))
 
 
 @management_bp.get('/admin/registry')
@@ -222,8 +329,9 @@ def registry():
     query = q.casefold()
     photo_requests = load_object(disposal_path())
     error = ''
+    linked = False
     try:
-        rows = registry_rows()
+        rows, linked = registry_snapshot()
     except Exception as exc:
         current_app.logger.warning('Реестр не прочитан: %s', exc)
         rows = []
@@ -235,7 +343,8 @@ def registry():
     latest = sorted(photo_requests.values(), key=lambda item: item['created'], reverse=True)
     return render_template('management_registry.html', rows=matches[(page-1)*100:page*100],
                            found=len(matches), total=len(rows), page=page,
-                           q=q, errors=error, disposals=latest, csrf=csrf_token())
+                           q=q, errors=error, disposals=latest, csrf=csrf_token(),
+                           pilot=current_app.config.get('SHOP_PILOT'), linked=linked, iot_csrf=shop_csrf())
 
 
 @management_bp.get('/shop/disposal-reviews')
@@ -269,7 +378,7 @@ def submit_disposal():
         flash('Фото должно быть в формате JPG, PNG или WebP, до 5 МБ.')
         return redirect(back)
     try:
-        bike = next((row for row in registry_rows() if row['Номер рамы'] == sn), None)
+        bike = next((row for row in registry_snapshot()[0] if row['Номер рамы'] == sn), None)
     except Exception:
         bike = None
     if not bike or bike.get('Статус учёта', '').casefold() == 'списан':

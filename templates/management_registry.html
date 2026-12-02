@@ -16,9 +16,21 @@
     {% else %}
         <a href="{{ url_for('shop.home') }}">Вернуться в мастерскую</a>
     {% endif %}
-    <p class="management-pilot">Тестовый режим. Заявки здесь не разрешают фактическую утилизацию и не меняют рабочий реестр.</p>
+    <p class="management-pilot">Тестовый режим. Действия здесь меняют тестовые данные.</p>
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     {% if not review_only %}
+    {% if pilot %}
+    <section class="management-card">
+        <a class="management-action" href="{{ url_for('management.import_workshop') }}">Сверка и загрузка в тест</a>
+        <a class="management-action" href="{{ url_for('shop.iot_reviews') }}">Согласование замен IoT</a>
+        {% if linked %}
+        <form class="management-form" method="post" action="{{ url_for('management.export_test') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Обновить тестовые листы Google</button>
+        </form>
+        {% endif %}
+    </section>
+    {% endif %}
     <section class="management-card">
         <form class="management-form" method="get">
             <label>Поиск по раме, госномеру или IoT <input type="search" name="q" value="{{ q }}"></label>
@@ -44,6 +56,25 @@
             </tbody>
         </table>
     </section>
+    {% if rows|length == 1 and (rows[0].get('Статус учёта') or '')|lower in ('', 'активный', 'активен') and linked %}
+    <section class="management-card">
+        <h2>Действия с велосипедом</h2>
+        <form class="management-form" method="post" action="{{ url_for('management.send_to_workshop') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="sn" value="{{ rows[0]['Номер рамы'] }}">
+            <label>Причина ремонта <input name="reason" maxlength="500" required></label>
+            <button type="submit">Добавить в очередь мастерской</button>
+        </form>
+        <form class="management-form" method="post" action="{{ url_for('shop.request_iot') }}">
+            <input type="hidden" name="csrf" value="{{ iot_csrf }}">
+            <input type="hidden" name="sn" value="{{ rows[0]['Номер рамы'] }}">
+            <input type="hidden" name="back" value="registry">
+            <label>Новый IoT <input name="iot" maxlength="40" required></label>
+            <label>Причина замены <input name="reason" maxlength="500" required></label>
+            <button type="submit">Запросить замену IoT</button>
+        </form>
+    </section>
+    {% endif %}
     {% if rows|length == 1 and rows[0].get('Статус учёта') != 'Списан' %}
     <section class="management-card">
         <h2>Заявка на утилизацию</h2>

@@ -24,7 +24,8 @@ from parts_usage import part_usage
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
-from shop import shop_bp
+from shop import SHOP_BOOK_ID, linked_registry, shop_bp, shop_status
+from workshop_import import REGISTRY_HEADERS
 from management import accounts, management_bp, session_key
 app.register_blueprint(shop_bp)
 app.register_blueprint(management_bp)
@@ -5598,6 +5599,8 @@ def active_accounts():
 
 
 _management_registry_cache = (0, [])
+LEGACY_REGISTRY_ID = '1fd3t69e9aaQn-FwNxh_KvsGYN7eeVZxarI-32as-O7U'
+NEW_REGISTRY_ID = '18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI'
 
 
 def management_registry_values():
@@ -5606,7 +5609,7 @@ def management_registry_values():
     if cached_rows and time.monotonic() - cached_at < 90:
         return cached_rows
     try:
-        book = get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI')
+        book = get_gspread_client().open_by_key(NEW_REGISTRY_ID)
         rows = book.get_worksheet_by_id(0).get('A1:L')
     except Exception:
         if cached_rows:
@@ -5617,6 +5620,73 @@ def management_registry_values():
 
 
 app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
+
+
+def workshop_import_rows(mode):
+    client = get_gspread_client()
+    registry = client.open_by_key(LEGACY_REGISTRY_ID if mode == 'legacy' else NEW_REGISTRY_ID)
+    if mode == 'legacy':
+        workshop_id = os.environ.get('LEGACY_WORKSHOP_SPREADSHEET_ID', '').strip()
+        if not workshop_id:
+            raise ValueError('Для финальной сверки укажите рабочий файл мастерской в LEGACY_WORKSHOP_SPREADSHEET_ID.')
+    else:
+        workshop_id = SHOP_BOOK_ID
+    workbook = client.open_by_key(workshop_id)
+    sheets = {sheet.title for sheet in workbook.worksheets()}
+    titles = [name for name in ('Велосипеды', 'История', 'Списание') if name in sheets]
+    if 'Велосипеды' not in titles:
+        raise ValueError('В файле мастерской не найден лист «Велосипеды».')
+    result = workbook.values_batch_get(titles, params={'valueRenderOption': 'FORMATTED_VALUE'})
+    values = {name: part.get('values', []) for name, part in zip(titles, result.get('valueRanges', []))}
+    return {'registry': registry.get_worksheet_by_id(0).get_all_values(),
+            'repairs': values['Велосипеды'], 'history': values.get('История', []),
+            'uses': values.get('Списание', [])}
+
+
+app.config['WORKSHOP_IMPORT_ROWS'] = workshop_import_rows
+
+
+def export_workshop_test(state):
+    client = get_gspread_client()
+    registry = [list(REGISTRY_HEADERS)] + [[row.get(key, '') for key in REGISTRY_HEADERS]
+                                           for row in linked_registry(state)]
+    repairs = [['Рама', 'Госномер', 'IoT', 'Статус', 'Мастер', 'Приёмщик', 'Комментарий']] + [
+        [bike['sn'], bike.get('gos', ''), bike.get('iot', ''), shop_status(bike), bike.get('master', ''),
+         bike.get('checker', ''), bike.get('info', '')] for bike in state['bikes']
+    ]
+    history = [['Время', 'Рама', 'Было', 'Стало', 'Кто', 'Комментарий', 'Запчасти']] + [
+        [event.get(key, '') for key in ('time', 'sn', 'old', 'new', 'who', 'comment', 'parts')]
+        for event in state['history']
+    ]
+    iot = [['Рама', 'Старый IoT', 'Новый IoT', 'Причина', 'Автор', 'Создано', 'Решение', 'Проверил', 'Проверено']] + [
+        [item.get(key, '') for key in ('sn', 'old', 'new', 'reason', 'author', 'created', 'decision', 'reviewer', 'decided')]
+        for item in state.get('iot_requests', {}).values()
+    ]
+    for book_id, tables in (
+        (NEW_REGISTRY_ID, {'ТЕСТ · Реестр': registry, 'ТЕСТ · Замены IoT': iot}),
+        (SHOP_BOOK_ID, {'ТЕСТ · Очередь': repairs, 'ТЕСТ · История ремонтов': history}),
+    ):
+        book = client.open_by_key(book_id)
+        sheets = {sheet.title: sheet for sheet in book.worksheets()}
+        changes = []
+        for title, values in tables.items():
+            height, width = max(len(values), 2), len(values[0])
+            sheet = sheets.get(title)
+            if sheet is None:
+                sheet = book.add_worksheet(title, rows=height, cols=width)
+            if sheet.row_count < height or sheet.col_count < width:
+                sheet.resize(rows=max(sheet.row_count, height), cols=max(sheet.col_count, width))
+            changes.append({'updateCells': {
+                'range': {'sheetId': sheet.id, 'startRowIndex': 0, 'endRowIndex': sheet.row_count,
+                          'startColumnIndex': 0, 'endColumnIndex': width},
+                'rows': [{'values': [{'userEnteredValue': {'stringValue': str(value)}} for value in row]}
+                         for row in values],
+                'fields': 'userEnteredValue',
+            }})
+        book.batch_update({'requests': changes})
+
+
+app.config['WORKSHOP_TEST_EXPORT'] = export_workshop_test
 
 
 app.config['MANAGEMENT_CONFIGURED_ACCOUNTS'] = configured_accounts

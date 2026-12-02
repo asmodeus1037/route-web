@@ -30,6 +30,7 @@
         <a href="{{ url_for('shop.home', view='history') }}" {% if view == 'history' %}aria-current="page"{% endif %}>{{ "Итоги" if can_review else "Статистика за месяц" }}</a>
         {% if can_review and view == 'review' %}
         <a class="shop-review-link" href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a>
+        {% if pilot %}<a class="shop-review-link" href="{{ url_for('shop.iot_reviews') }}">Замены IoT</a>{% endif %}
         {% endif %}
     </nav>
     {% if view == 'history' %}
@@ -81,6 +82,20 @@
         </div>
         {% if bike.reason %}<p class="note">Вывоз: {{ bike.reason }}</p>{% endif %}
         {% if bike.info %}<p class="note">{{ bike.info }}</p>{% endif %}
+        {% if pilot and bike.sn in pending_iot %}
+        <p class="note">Замена IoT ждёт подтверждения.</p>
+        {% elif pilot and (can_review or (bike.owned and status in ['РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'])) %}
+        <details class="past">
+            <summary>Запросить замену IoT</summary>
+            <form method="post" action="{{ url_for('shop.request_iot') }}">
+                <input type="hidden" name="sn" value="{{ bike.sn }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <label>Новый IoT <input name="iot" maxlength="40" required></label>
+                <label>Причина <input name="reason" maxlength="500" required></label>
+                <button class="ghost" type="submit">Отправить на подтверждение</button>
+            </form>
+        </details>
+        {% endif %}
         {% if can_repair and status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ'] %}
         <form method="post" action="/shop/take">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
