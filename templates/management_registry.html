@@ -26,6 +26,7 @@
         {% if linked %}
         <form class="management-form" method="post" action="{{ url_for('management.export_test') }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
+            <p>Тестовые листы Google обновляются автоматически после изменений.</p>
             <button type="submit">Обновить тестовые листы Google</button>
         </form>
         {% endif %}

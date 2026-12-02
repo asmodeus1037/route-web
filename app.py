@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 app = Flask(__name__)
 from shop import SHOP_BOOK_ID, linked_registry, shop_bp, shop_status
 from workshop_import import REGISTRY_HEADERS, legacy_workshop_tables
-from management import accounts, management_bp, session_key
+from management import accounts, management_bp, session_key, sync_test_workbooks
 app.register_blueprint(shop_bp)
 app.register_blueprint(management_bp)
 
@@ -5699,6 +5699,16 @@ def export_workshop_test(state):
 app.config['WORKSHOP_TEST_EXPORT'] = export_workshop_test
 
 
+def sync_workshop_test_background():
+    while True:
+        time.sleep(60)
+        try:
+            with app.app_context():
+                sync_test_workbooks()
+        except Exception as exc:
+            logger.warning('Тестовые листы мастерской ещё не обновились: %s', type(exc).__name__)
+
+
 app.config['MANAGEMENT_CONFIGURED_ACCOUNTS'] = configured_accounts
 
 
@@ -9621,6 +9631,8 @@ def api_iot_flash():
 # ЗАПУСК
 # ============================================================
 ensure_queue_thread()
+if app.config['SHOP_PILOT']:
+    threading.Thread(target=sync_workshop_test_background, daemon=True).start()
 
 if __name__ == "__main__":
     logger.info("🚀 Запуск приложения...")

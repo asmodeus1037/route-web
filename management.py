@@ -312,18 +312,29 @@ def export_test():
     if not current_app.config.get('SHOP_PILOT'):
         abort(404)
     try:
-        with locked(directory(), 'workshop-test-export'):
-            with shop_lock():
-                state = load_state()
-            if 'registry' not in state:
-                flash('Сначала загрузите тестовый реестр.')
-                return redirect(url_for('management.registry'))
-            current_app.config['WORKSHOP_TEST_EXPORT'](state)
-        flash('Тестовые листы реестра и мастерской обновлены.')
+        if sync_test_workbooks(force=True):
+            flash('Тестовые листы реестра и мастерской обновлены.')
+        else:
+            flash('Сначала загрузите тестовый реестр.')
     except Exception as exc:
         current_app.logger.warning('Выгрузка тестовых листов: %s', type(exc).__name__)
         flash('Выгрузка в Google не завершилась. Данные в сервисе сохранены, выгрузку можно повторить.')
     return redirect(url_for('management.registry'))
+
+
+def sync_test_workbooks(force=False):
+    with locked(directory(), 'workshop-test-export'):
+        with shop_lock():
+            state = load_state()
+        if 'registry' not in state:
+            return False
+        marker = directory() / 'pilot_export_state.json'
+        digest = import_digest(state)
+        if not force and load_object(marker).get('digest') == digest:
+            return True
+        current_app.config['WORKSHOP_TEST_EXPORT'](state)
+        save_object(marker, {'digest': digest})
+        return True
 
 
 @management_bp.get('/admin/registry')
