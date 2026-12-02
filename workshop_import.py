@@ -21,6 +21,7 @@ HISTORY_COLUMNS = {'Время': 'time', 'S/N': 'sn', 'Было': 'old', 'Ста
                    'Попытка': 'attempt', 'Мастер': 'master', 'ID сотрудника': 'actor_id', 'ID мастера': 'master_id'}
 USE_COLUMNS = {'Время': 'time', 'S/N': 'sn', 'Кто': 'who', 'Запчасть': 'part', 'Количество': 'qty',
                'ID ремонта': 'repair_id', 'Попытка': 'attempt'}
+LEGACY_CLOSED = {'', 'СВОБОДЕН', 'УТИЛИЗАЦИЯ', 'КРАЖА', 'ГАИ'}
 
 
 def frame_key(value):
@@ -129,3 +130,28 @@ def import_logs(raw, registry):
             item['sn'] = frame['Номер рамы']
         uses.append(item)
     return history, uses
+
+
+def legacy_workshop_tables(workshop_values, history_values):
+    queue_columns = ('S/N', 'IoT', 'Гос', 'Тип велосипеда', 'Статус ремонта', 'Причина вывоза',
+                     'Инфо ремонта', 'Мастер', 'Менеджер (проверка)', 'Время изменения')
+    queue_header = [str(column).strip() for column in workshop_values[0]] if workshop_values else []
+    repair_rows = records([queue_header, *workshop_values[1:]], queue_columns, 'Общее')
+    repairs = [list(WORKSHOP_COLUMNS)]
+    for _, row in repair_rows:
+        if status_key(row.get('Статус ремонта', '')) in LEGACY_CLOSED:
+            repairs.append([])
+            continue
+        repairs.append([row.get(column, '') for column in queue_columns])
+
+    log_columns = ('А5', 'ID/Серийный', 'Откуда', 'Куда', 'Кто', 'Комментарий', 'Запчасти',
+                   'Менеджер (проверил)')
+    log_rows = records(history_values, log_columns, 'История_статусов')
+    history = [list(HISTORY_COLUMNS)]
+    for _, row in log_rows:
+        reviewer = row.get('Менеджер (проверил)', '')
+        person = row.get('Кто', '')
+        history.append([row.get(column, '') for column in log_columns[:4]] +
+                       [reviewer or person, row.get('Комментарий', ''), row.get('Запчасти', ''),
+                        '', '', person, '', ''])
+    return repairs, history

@@ -272,6 +272,7 @@ def import_workshop():
             raw = current_app.config['WORKSHOP_IMPORT_ROWS'](mode)
             rows, repairs, errors, warnings = prepare_import(raw['registry'], raw['repairs'], legacy=mode == 'legacy')
             history, uses = import_logs(raw, rows)
+            legacy_parts = [row for row in raw.get('source_tables', {}).get('Учет_запчастей', []) if any(row)]
             with shop_lock():
                 state = load_state()
                 fingerprint = import_digest([mode, raw, state])
@@ -287,6 +288,7 @@ def import_workshop():
                         for bike in repairs.values():
                             bike['revision'] = secrets.randbits(48)
                         save_state({'registry': rows, 'bikes': list(repairs.values()), 'history': history, 'uses': uses,
+                                    'legacy_parts': legacy_parts,
                                     'imported_at': datetime.now(MSK).isoformat(timespec='seconds'),
                                     'import_id': key})
                         message = 'Тестовый реестр и очередь загружены. Предыдущий тест сохранён в резервной копии.'
@@ -295,7 +297,8 @@ def import_workshop():
                         flash(message)
                         return redirect(url_for('management.registry'))
             report = {'rows': len(rows), 'repairs': len(repairs), 'errors': errors, 'warnings': warnings,
-                      'history': len(history), 'uses': len(uses), 'fingerprint': fingerprint, 'can_apply': can_apply}
+                      'history': len(history), 'uses': len(uses), 'legacy_parts': max(0, len(legacy_parts) - 1),
+                      'fingerprint': fingerprint, 'can_apply': can_apply}
         except ValueError as exc:
             error = str(exc)
         except Exception as exc:

@@ -230,7 +230,8 @@ def monthly_stats(state):
         else:
             continue
         totals[counter] += 1
-        if key == login:
+        if key == login or (not item.get('master_id') and
+                            master.casefold() == (session.get('display_name') or session.get('master_name', '')).casefold()):
             personal[counter] += 1
     try:
         plans = json.loads(os.environ.get('SHOP_MONTHLY_PLANS_JSON', '{}')).get(month, {})

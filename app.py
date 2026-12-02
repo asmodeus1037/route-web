@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 
 app = Flask(__name__)
 from shop import SHOP_BOOK_ID, linked_registry, shop_bp, shop_status
-from workshop_import import REGISTRY_HEADERS
+from workshop_import import REGISTRY_HEADERS, legacy_workshop_tables
 from management import accounts, management_bp, session_key
 app.register_blueprint(shop_bp)
 app.register_blueprint(management_bp)
@@ -5601,6 +5601,7 @@ def active_accounts():
 _management_registry_cache = (0, [])
 LEGACY_REGISTRY_ID = '1fd3t69e9aaQn-FwNxh_KvsGYN7eeVZxarI-32as-O7U'
 NEW_REGISTRY_ID = '18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI'
+LEGACY_WORKSHOP_ID = '1BoZ7GFmL2q56bjqt1CFVV_PeqnKVaeb3anTJkf0s6xA'
 
 
 def management_registry_values():
@@ -5626,12 +5627,14 @@ def workshop_import_rows(mode):
     client = get_gspread_client()
     registry = client.open_by_key(LEGACY_REGISTRY_ID if mode == 'legacy' else NEW_REGISTRY_ID)
     if mode == 'legacy':
-        workshop_id = os.environ.get('LEGACY_WORKSHOP_SPREADSHEET_ID', '').strip()
-        if not workshop_id:
-            raise ValueError('Для финальной сверки укажите рабочий файл мастерской в LEGACY_WORKSHOP_SPREADSHEET_ID.')
-    else:
-        workshop_id = SHOP_BOOK_ID
-    workbook = client.open_by_key(workshop_id)
+        workbook = client.open_by_key(LEGACY_WORKSHOP_ID)
+        titles = ['Общее', 'История_статусов', 'Учет_запчастей']
+        result = workbook.values_batch_get(titles, params={'valueRenderOption': 'FORMATTED_VALUE'})
+        source_tables = {name: part.get('values', []) for name, part in zip(titles, result['valueRanges'])}
+        repairs, history = legacy_workshop_tables(source_tables['Общее'], source_tables['История_статусов'])
+        return {'registry': registry.get_worksheet_by_id(0).get_all_values(),
+                'repairs': repairs, 'history': history, 'uses': [], 'source_tables': source_tables}
+    workbook = client.open_by_key(SHOP_BOOK_ID)
     sheets = {sheet.title for sheet in workbook.worksheets()}
     titles = [name for name in ('Велосипеды', 'История', 'Списание') if name in sheets]
     if 'Велосипеды' not in titles:
@@ -5662,9 +5665,16 @@ def export_workshop_test(state):
         [item.get(key, '') for key in ('sn', 'old', 'new', 'reason', 'author', 'created', 'decision', 'reviewer', 'decided')]
         for item in state.get('iot_requests', {}).values()
     ]
+    uses = [['Время', 'Рама', 'Мастер', 'Запчасть', 'Количество']] + [
+        [item.get(key, '') for key in ('time', 'sn', 'who', 'part', 'qty')] for item in state['uses']
+    ]
+    parts_archive = state.get('legacy_parts') or [['Дата', 'Мастер', 'S/N', 'Запчасть', 'Цена', 'Тип работы']]
+    width = len(parts_archive[0])
+    workshop_tables = {'ТЕСТ · Очередь': repairs, 'ТЕСТ · История ремонтов': history, 'ТЕСТ · Расход запчастей': uses,
+                       'ТЕСТ · Архив расхода': [row[:width] for row in parts_archive]}
     for book_id, tables in (
         (NEW_REGISTRY_ID, {'ТЕСТ · Реестр': registry, 'ТЕСТ · Замены IoT': iot}),
-        (SHOP_BOOK_ID, {'ТЕСТ · Очередь': repairs, 'ТЕСТ · История ремонтов': history}),
+        (SHOP_BOOK_ID, workshop_tables),
     ):
         book = client.open_by_key(book_id)
         sheets = {sheet.title: sheet for sheet in book.worksheets()}

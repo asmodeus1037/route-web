@@ -30,6 +30,7 @@
         <h2>Результат сверки</h2>
         <p>Велосипедов {{ report.rows }} · открытых ремонтов {{ report.repairs }}</p>
         <p>Записей в истории {{ report.history }} · записей расхода деталей {{ report.uses }}</p>
+        {% if report.legacy_parts %}<p>Строк в архиве расхода {{ report.legacy_parts }}. Архив сохраняется отдельно для просмотра.</p>{% endif %}
         {% if report.errors %}
         <h3>{{ 'Будут пропущены при тестовой загрузке' if report.can_apply else 'Исправьте перед загрузкой' }}</h3>
         <ul>{% for item in report.errors %}<li>{{ item }}</li>{% endfor %}</ul>
