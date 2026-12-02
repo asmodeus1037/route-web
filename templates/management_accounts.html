@@ -28,12 +28,28 @@
         <p class="management-muted">Администратор работает только в мастерской. Менеджмент имеет доступ ко всем разделам.</p>
     </section>
     <section class="management-card management-table">
-        <h2>Созданные учётные записи</h2>
-        <table>
-            <thead><tr><th>Имя</th><th>Логин</th><th>Роль</th></tr></thead>
-            <tbody>{% for login, name, role in entries %}<tr><td>{{ name }}</td><td>{{ login }}</td><td>{{ role }}</td></tr>
-            {% else %}<tr><td colspan="3">Записей пока нет.</td></tr>{% endfor %}</tbody>
-        </table>
+        <h2>Все учётные записи</h2>
+        {% for account in entries %}
+        <details class="management-card">
+            <summary><strong>{{ account.name }}</strong> · {{ account.login }} · {{ roles.get(account.role, 'IoT-мастер') }}</summary>
+            <form class="management-form" method="post" action="{{ url_for('management.edit_account', login=account.login) }}">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="version" value="{{ account.version }}">
+                <label>Имя <input name="name" maxlength="70" value="{{ account.name }}" required></label>
+                <label>Логин <input name="login" minlength="3" maxlength="40" autocapitalize="off" autocomplete="off" value="{{ account.login }}" {% if account.protected %}readonly{% endif %} required></label>
+                <label>Новый пароль <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Пусто — без изменений"></label>
+                <label>Роль <select name="role" {% if account.protected %}disabled{% endif %}>
+                    {% if account.role not in roles %}<option value="{{ account.role }}" selected>IoT-мастер</option>{% endif %}
+                    {% for key, label in roles.items() %}<option value="{{ key }}" {% if key == account.role %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select></label>
+                <button name="action" value="edit" type="submit">Сохранить</button>
+                {% if not account.protected %}
+                <button name="action" value="delete" type="submit" formnovalidate onclick="return confirm('Удалить учётную запись и завершить её активные сеансы? История ремонтов сохранится.')">Удалить</button>
+                {% endif %}
+            </form>
+            {% if account.protected %}<p class="management-muted">Для этой учётной записи можно изменить имя и пароль.</p>{% endif %}
+        </details>
+        {% else %}<p>Записей пока нет.</p>{% endfor %}
     </section>
 </main>
 </body>

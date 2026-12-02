@@ -35,7 +35,6 @@ app.register_blueprint(management_bp)
 CREDENTIALS_FILE = "/data/credentials.json"
 SHEET_NAME = "Система ремонта ВВ"
 START_COORDS = "55.775267, 37.745690"
-LEGACY_MASTERS = ['Алексей', 'Сергей', 'Транзит', 'Иван']
 PARTS = [
     ('Покрышка', 1200),
     ('Камера', 300),
@@ -78,8 +77,10 @@ app.config['SHOP_PILOT'] = True
 
 
 def field_masters():
-    names = (account['name'] for account in accounts(CACHE_DIR).values() if account.get('role') == 'master')
-    return list(dict.fromkeys([*LEGACY_MASTERS, *names]))
+    return list(dict.fromkeys(
+        entry.get('work_name') or entry['name'] for entry in active_accounts().values()
+        if entry.get('role', 'master') == 'master'
+    ))
 
 BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.tech"
 BOT_HOOK_KEY = os.environ.get("BOT_HOOK_KEY", "velobot-route")
@@ -5571,18 +5572,25 @@ def api_db_status():
 def login_page():
     return render_template('login.html')
 
-def workshop_account(login):
+def configured_accounts():
+    configured = dict(MASTER_CREDENTIALS)
     try:
-        accounts = json.loads(os.environ.get('SHOP_ACCOUNTS_JSON', '{}'))
+        extra = json.loads(os.environ.get('SHOP_ACCOUNTS_JSON', '{}'))
     except ValueError:
         logger.error('Не удалось прочитать SHOP_ACCOUNTS_JSON')
-        return None
-    account = accounts.get(login) if isinstance(accounts, dict) else None
-    if not isinstance(account, dict) or account.get('role') not in ('shop', 'shop_admin', 'admin'):
-        return None
-    if not all(isinstance(account.get(key), str) and account[key].strip() for key in ('name', 'password_hash')):
-        return None
-    return account
+        return configured
+    if isinstance(extra, dict):
+        for login, entry in extra.items():
+            if (isinstance(entry, dict) and entry.get('role') in ('shop', 'shop_admin', 'admin')
+                    and all(isinstance(entry.get(key), str) and entry[key].strip()
+                            for key in ('name', 'password_hash'))):
+                configured[login] = entry
+    return configured
+
+
+def active_accounts():
+    combined = {**configured_accounts(), **accounts(CACHE_DIR)}
+    return {login: entry for login, entry in combined.items() if not entry.get('disabled')}
 
 
 _management_registry_cache = (0, [])
@@ -5605,18 +5613,9 @@ def management_registry_values():
 
 
 app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
-app.config['MANAGEMENT_FIELD_MASTERS'] = field_masters
 
 
-def reserved_management_logins():
-    try:
-        environment = json.loads(os.environ.get('SHOP_ACCOUNTS_JSON', '{}'))
-    except ValueError:
-        environment = {}
-    return set(MASTER_CREDENTIALS) | (set(environment) if isinstance(environment, dict) else set())
-
-
-app.config['MANAGEMENT_RESERVED_LOGINS'] = reserved_management_logins
+app.config['MANAGEMENT_CONFIGURED_ACCOUNTS'] = configured_accounts
 
 
 def login_destination(role, name):
@@ -5636,20 +5635,25 @@ def api_login():
         return jsonify({'success': False, 'error': 'Введите логин и пароль'}), 400
     login = str(data.get('login') or '').strip().lower()
     password = str(data.get('password') or '').strip()
-    account = accounts(CACHE_DIR).get(login) or workshop_account(login)
+    account = active_accounts().get(login)
+    valid = False
     if account:
-        valid = check_password_hash(account['password_hash'], password)
-    else:
-        account = MASTER_CREDENTIALS.get(login)
-        valid = account and secrets.compare_digest(account['password'].encode(), password.encode())
+        if account.get('password_hash'):
+            valid = check_password_hash(account['password_hash'], password)
+        elif account.get('password') is not None:
+            valid = secrets.compare_digest(account['password'].encode(), password.encode())
     if not valid:
         return jsonify({'success': False, 'error': 'Неверный логин или пароль'})
     name = account['name']
+    work_name = account.get('work_name') or name
     role = account.get('role', 'master')
     session.clear()
-    session.update(master_login=login, master_name=name, authenticated=True, role=role)
+    session.permanent = True
+    session.update(master_login=login, master_name=work_name, authenticated=True, role=role,
+                   account_version=account.get('version', ''), account_id=account.get('account_id') or login,
+                   display_name=name)
     return jsonify({'success': True, 'master': name, 'login': login, 'role': role,
-                    'redirect': login_destination(role, name)})
+                    'redirect': login_destination(role, work_name)})
 
 
 @app.route('/auto_login/<login>')
@@ -5670,6 +5674,19 @@ def logout():
     )
 
 @app.before_request
+def refresh_account_access():
+    if not session.get('authenticated') or request.endpoint in {'static', 'static_files', 'logout'}:
+        return None
+    account = active_accounts().get(session.get('master_login'))
+    if (not account or account.get('version', '') != session.get('account_version', '')
+            or account.get('role', 'master') != session.get('role')):
+        session.clear()
+    elif not session.permanent:
+        session.permanent = True
+    return None
+
+
+@app.before_request
 def restrict_workshop_accounts():
     if session.get('role') not in ('shop', 'shop_admin'):
         return None
@@ -5686,7 +5703,7 @@ def restrict_workshop_accounts():
 
 @app.after_request
 def no_store_master_pages(response):
-    if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry')):
+    if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry', '/login')):
         response.headers['Cache-Control'] = 'no-store'
     return response
 

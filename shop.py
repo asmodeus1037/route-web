@@ -124,7 +124,7 @@ def add_event(state, bike, new_status, who, comment='', parts=''):
         'attempt': bike.get('attempt', 0),
         'master': bike.get('master') or '',
         'master_id': bike.get('master_id') or '',
-        'actor_id': session.get('master_login') or '',
+        'actor_id': session.get('account_id') or session.get('master_login') or '',
         'time': now_text(),
         'sn': bike.get('sn') or '',
         'old': shop_status(bike),
@@ -181,7 +181,7 @@ def mirror_to_sheet(state):
 
 def owns_bike(bike):
     if bike.get('master_id'):
-        return bike['master_id'] == session.get('master_login')
+        return bike['master_id'] == (session.get('account_id') or session.get('master_login'))
     return bike.get('master') == session.get('master_name')
 
 
@@ -205,7 +205,7 @@ def monthly_stats(state):
     reworks = {}
     totals = {'approved': 0, 'reworks': 0}
     personal = dict(totals)
-    login = session.get('master_login')
+    login = session.get('account_id') or session.get('master_login')
     for item in state.get('history') or []:
         if not item.get('timestamp', '').startswith(month):
             continue
@@ -267,7 +267,7 @@ def home():
         history.setdefault(item.get('sn') or '', []).append(item)
     totals, personal, reworks = monthly_stats(state) if view == 'history' else ({}, {}, [])
     return render_template('shop.html', bikes=bikes, counts=counts, history=history, parts=workshop_parts(),
-                           role=session['role'], name=session['master_name'], query=query, view=view,
+                           role=session['role'], name=session.get('display_name') or session['master_name'], query=query, view=view,
                            csrf=csrf, can_review=can_review, can_repair=can_repair,
                            totals=totals, personal=personal, reworks=reworks if can_review else [],
                            pilot=current_app.config.get('SHOP_PILOT'))
@@ -285,13 +285,13 @@ def submitted_bike(state, statuses):
 def take():
     if session.get('role') not in REPAIRERS:
         abort(403)
-    name = session['master_name']
+    name = session.get('display_name') or session['master_name']
     with shop_lock():
         state = load_state()
         bike = submitted_bike(state, AVAILABLE)
         if bike:
             bike['master'] = name
-            bike['master_id'] = session['master_login']
+            bike['master_id'] = session.get('account_id') or session['master_login']
             add_event(state, bike, 'РЕМОНТ', name)
             bike.pop('rework_pending', None)
             save_state(state)
@@ -302,7 +302,7 @@ def take():
 def finish():
     if session.get('role') not in REPAIRERS:
         abort(403)
-    name = session['master_name']
+    name = session.get('display_name') or session['master_name']
     comment = (request.form.get('comment') or '').strip()
     try:
         quantities = {part: int(request.form.get('part_' + part) or 0) for part in workshop_parts()}
@@ -320,7 +320,7 @@ def finish():
         if bike:
             if not owns_bike(bike):
                 abort(403)
-            bike['master_id'] = session['master_login']
+            bike['master_id'] = session.get('account_id') or session['master_login']
             bike['attempt'] = bike.get('attempt', 0) + 1
             parts_text = ', '.join(
                 f'{part} × {qty}' + (' (без списания)' if part in NON_STOCK_PARTS else '')
@@ -366,7 +366,7 @@ def review(new_status, comment):
     if not comment:
         flash('Укажите, что нужно исправить.')
         return redirect(url_for('shop.home'))
-    name = session['master_name']
+    name = session.get('display_name') or session['master_name']
     with shop_lock():
         state = load_state()
         bike = submitted_bike(state, ('НА ПРОВЕРКУ',))

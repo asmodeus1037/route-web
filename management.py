@@ -90,37 +90,119 @@ def csrf_token():
     return session['management_csrf']
 
 
+def account_validation(name, login, password, role, allowed_roles, password_required):
+    if (not 2 <= len(name) <= 70 or not re.fullmatch(r"[\w .’'-]+", name)
+            or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{2,39}', login)):
+        return 'Введите имя и логин: 3–40 символов, латиница, цифры, точка, дефис или подчёркивание.'
+    if (password_required or password) and (not 8 <= len(password) <= 128 or password != password.strip()):
+        return 'Пароль должен содержать 8–128 символов без пробелов по краям.'
+    if role not in allowed_roles:
+        return 'Выберите роль сотрудника.'
+    return ''
+
+
+def field_name_in_use(entries, name, identity):
+    return any(
+        entry.get('role', 'master') == 'master'
+        and (entry.get('work_name') or entry.get('name') or '').casefold() == name.casefold()
+        and (entry.get('account_id') or login) != identity
+        for login, entry in entries.items()
+    )
+
+
 @management_bp.route('/admin/accounts', methods=['GET', 'POST'])
 def account_page():
     folder = directory()
+    configured = current_app.config['MANAGEMENT_CONFIGURED_ACCOUNTS']()
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
         login = request.form.get('login', '').strip().lower()
         password = request.form.get('password', '')
         role = request.form.get('role', '')
-        if not 2 <= len(name) <= 70 or not re.fullmatch(r"[\w .’'-]+", name) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{2,39}', login):
-            flash('Введите имя и логин длиной от 3 до 40 символов: латиница, цифры, точка, дефис или подчёркивание.')
-        elif not 8 <= len(password) <= 128 or password != password.strip():
-            flash('Пароль должен содержать от 8 до 128 символов и не начинаться или заканчиваться пробелом.')
-        elif role not in ROLES:
-            flash('Выберите роль сотрудника.')
+        error = account_validation(name, login, password, role, ROLES, password_required=True)
+        if error:
+            flash(error)
         else:
             password_hash = generate_password_hash(password)
             with locked(folder, 'managed-accounts'):
                 stored = accounts(folder)
-                reserved = current_app.config['MANAGEMENT_RESERVED_LOGINS']()
-                field_names = current_app.config['MANAGEMENT_FIELD_MASTERS']()
-                if login in stored or login in reserved:
-                    flash('Этот логин уже используется.')
-                elif role == 'master' and name.casefold() in {item.casefold() for item in field_names}:
+                combined = {**configured, **stored}
+                if login in combined:
+                    flash('Этот логин уже используется или был удалён.')
+                elif role == 'master' and field_name_in_use(combined, name, login):
                     flash('У выездного мастера уже есть запись с таким именем. Укажите отличающееся имя.')
                 else:
-                    stored[login] = {'name': name, 'password_hash': password_hash, 'role': role}
+                    stored[login] = {'name': name, 'password_hash': password_hash, 'role': role,
+                                     'account_id': login, 'version': secrets.token_hex(16)}
                     save_object(folder / 'managed_accounts.json', stored)
                     flash('Учётная запись создана.')
             return redirect(url_for('management.account_page'))
-    entries = [(login, entry['name'], ROLES[entry['role']]) for login, entry in sorted(accounts(folder).items())]
+    combined = {**configured, **accounts(folder)}
+    entries = [
+        {'login': login, 'name': entry['name'], 'role': entry.get('role', 'master'),
+         'version': entry.get('version', ''), 'protected': login in {'admin', session.get('master_login')}}
+        for login, entry in sorted(combined.items()) if not entry.get('disabled')
+    ]
     return render_template('management_accounts.html', roles=ROLES, entries=entries, csrf=csrf_token())
+
+
+@management_bp.post('/admin/accounts/<login>')
+def edit_account(login):
+    folder = directory()
+    back = url_for('management.account_page')
+    configured = current_app.config['MANAGEMENT_CONFIGURED_ACCOUNTS']()
+    with locked(folder, 'managed-accounts'):
+        stored = accounts(folder)
+        combined = {**configured, **stored}
+        old = combined.get(login)
+        if not old or old.get('disabled'):
+            abort(404)
+        if old.get('version', '') != request.form.get('version', ''):
+            flash('Учётная запись уже изменилась. Откройте её заново.')
+            return redirect(back)
+        protected = login in {'admin', session.get('master_login')}
+        old_role = old.get('role', 'master')
+        identity = old.get('account_id') or login
+        work_name = old.get('work_name') or old['name']
+        if request.form.get('action') == 'delete':
+            if protected:
+                abort(403)
+            stored[login] = {'disabled': True, 'account_id': identity, 'work_name': work_name, 'role': old_role}
+            save_object(folder / 'managed_accounts.json', stored)
+            flash('Учётная запись удалена. История работ сохранена.')
+            return redirect(back)
+        if request.form.get('action') != 'edit':
+            abort(400)
+        name = request.form.get('name', '').strip()
+        new_login = login if protected else request.form.get('login', '').strip().lower()
+        role = old_role if protected else request.form.get('role', '')
+        password = request.form.get('password', '')
+        error = account_validation(name, new_login, password, role, ROLES.keys() | {old_role}, password_required=False)
+        if error:
+            flash(error)
+            return redirect(back)
+        if new_login != login and new_login in combined:
+            flash('Этот логин уже используется или был удалён.')
+            return redirect(back)
+        if role == 'master' and field_name_in_use(combined, work_name, identity):
+            flash('Это имя уже используется для маршрутов другого мастера.')
+            return redirect(back)
+        if (name, new_login, role) == (old['name'], login, old_role) and not password:
+            flash('Изменений нет.')
+            return redirect(back)
+        previous_hash = old.get('password_hash')
+        password_hash = generate_password_hash(password or old['password']) if password or not previous_hash else previous_hash
+        updated = {'name': name, 'password_hash': password_hash, 'role': role, 'work_name': work_name,
+                   'account_id': identity, 'version': secrets.token_hex(16)}
+        if new_login != login:
+            stored[login] = {'disabled': True, 'account_id': identity, 'work_name': work_name, 'role': old_role}
+        stored[new_login] = updated
+        save_object(folder / 'managed_accounts.json', stored)
+    if login == session.get('master_login'):
+        session.clear()
+        return redirect(url_for('login_page', changed=1))
+    flash('Учётная запись обновлена. Сотруднику нужно войти заново.')
+    return redirect(back)
 
 
 def disposal_path():
