@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 app = Flask(__name__)
 from shop import shop_bp
 from management import accounts, csrf_token, management_bp, session_key
+from curator_survey import QUESTIONS, get_campaign, survey_progress, survey_report
 app.register_blueprint(shop_bp)
 app.register_blueprint(management_bp)
 
@@ -3655,6 +3656,101 @@ def api_bike_location():
 def bot_hook_ok():
     return request.headers.get('X-Bot-Key') == BOT_HOOK_KEY
 
+
+@app.route('/api/curator_survey', methods=['GET', 'POST'])
+def api_curator_survey():
+    if not bot_hook_ok():
+        abort(403)
+    if request.method == 'GET':
+        return jsonify(get_campaign(CACHE_DIR))
+    data = request.get_json(silent=True) or {}
+    chat_id = str(data.get('chat_id') or '').strip()
+    if not chat_id.isdigit() or len(chat_id) > 24 or data.get('action') not in ('status', 'answer'):
+        return jsonify({'error': 'Данные куратора не получены.'}), 400
+    actor = {key: str(data.get(key) or '').strip()[:160] for key in ('name', 'username', 'darks')}
+    try:
+        return jsonify(survey_progress(CACHE_DIR, {**actor, 'chat_id': chat_id}, data))
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+
+@app.route('/admin/curator-survey', methods=['GET', 'POST'])
+@login_required
+def admin_curator_survey():
+    if session.get('role') != 'admin':
+        abort(403)
+    if request.method == 'POST':
+        if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+            abort(403)
+        get_campaign(CACHE_DIR, launch=True)
+        return redirect(url_for('admin_curator_survey'))
+    state, rows, counts = survey_report(CACHE_DIR)
+    def format_time(value):
+        return datetime.fromtimestamp(value, MSK).strftime('%d.%m.%Y %H:%M') if value else ''
+    return render_template('admin_curator_survey.html', state=state, rows=rows, counts=counts, questions=QUESTIONS,
+                           format_time=format_time, csrf=csrf_token())
+
+
+@app.post('/api/curator_ticket_edit')
+def api_curator_ticket_edit():
+    if not bot_hook_ok():
+        abort(403)
+    data = request.get_json(silent=True) or {}
+    uid = str(data.get('uid') or '').strip()
+    darks = str(data.get('darks') or '').strip()
+    usernames = {str(data.get(key) or '').strip().lstrip('@').casefold() for key in ('username', 'account_username')}
+    usernames.discard('')
+    if not uid or not darks or not usernames or data.get('action') not in ('check', 'append'):
+        return jsonify({'state': 'unavailable'}), 400
+    with data_file_lock('curator-ticket-edit'):
+        try:
+            sheet = get_sheet_client().worksheet('Заявки бот')
+            cached = find_cached_ticket(uid) or {}
+            entries = sheet.get('A:K')
+            matches = [(index, row) for index, row in enumerate(entries[1:], 2) if _sheet_cell(row, 10) == uid]
+            if len(matches) != 1:
+                return jsonify({'state': 'missing'})
+            number, row = matches[0]
+            author = _sheet_cell(row, 4).lstrip('@').casefold()
+            if _sheet_cell(row, 0) != darks or author not in usernames or not _sheet_cell(row, 3):
+                return jsonify({'state': 'missing'})
+            description = _sheet_cell(row, 2)
+            addition = str(data.get('addition') or '').strip()
+            previous = data.get('previous')
+            updated = '\n'.join(filter(None, (previous, addition))) if isinstance(previous, str) else ''
+            if data['action'] == 'append' and updated == description and 3 <= len(addition) <= 500:
+                return jsonify({'state': 'saved', 'description': description})
+            if _sheet_cell(row, 6) or any(
+                task.get('uid') == uid and (task.get('data') or {}).get('master')
+                for task in read_queue().get('tasks', []) if task.get('type') in ('assign', 'status_update')
+            ) or cached.get('master'):
+                return jsonify({'state': 'assigned'})
+            if 'выполнено' in _sheet_cell(row, 7).lower() or cached.get('status') == 'done':
+                return jsonify({'state': 'closed'})
+            if data['action'] == 'check':
+                return jsonify({'state': 'editable', 'description': description})
+            if not 3 <= len(addition) <= 500:
+                return jsonify({'state': 'invalid'}), 400
+            if previous != description:
+                return jsonify({'state': 'changed', 'description': description})
+            sheet.update(values=[[updated]], range_name=f'C{number}', value_input_option='RAW')
+            event = {'uid': uid, 'darks': darks, 'author': author, 'chat_id': str(data.get('chat_id') or ''),
+                     'before': description, 'after': updated, 'time': get_msk_now().isoformat()}
+            try:
+                with open(get_cache_path('curator_ticket_edits.jsonl'), 'a', encoding='utf-8') as history:
+                    history.write(json.dumps(event, ensure_ascii=False) + '\n')
+                    history.flush()
+                    os.fsync(history.fileno())
+            except OSError as exc:
+                logger.error('Не записана история дополнения %s: %s', uid, exc)
+            if cached:
+                update_ticket_in_admin_cache(uid, cached.get('status') or 'pending',
+                                             display_desc=updated, extra={'desc': updated})
+            return jsonify({'state': 'saved', 'description': updated})
+        except Exception as exc:
+            logger.warning('Дополнение заявки %s: %s', uid, type(exc).__name__)
+            return jsonify({'state': 'unavailable'}), 503
+
 def dispute_actor(note):
     for line in reversed((note or '').splitlines()):
         if ',' not in line:
@@ -5939,7 +6035,8 @@ def api_batch_update():
     changes = data.get('changes', [])
     if not changes:
         return jsonify({'success': False, 'error': 'Нет изменений'})
-    updated = batch_update_masters(changes)
+    with data_file_lock('curator-ticket-edit'):
+        updated = batch_update_masters(changes)
     if updated:
         names = []
         for change in changes:

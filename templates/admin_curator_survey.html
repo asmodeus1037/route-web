@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Опрос кураторов</title>
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
+    <link rel="stylesheet" href="/static/css/management.css">
+</head>
+<body class="ui ui-management management-body">
+<main class="management-page">
+    <h1>Опрос кураторов</h1>
+    {% set management_section = 'survey' %}{% include 'management_nav.html' %}
+    <section class="management-card">
+        {% if not state.starts %}
+        <form class="management-form" method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="submit">Запустить на 72 часа</button>
+        </form>
+        {% else %}
+        <p>{{ 'Опрос открыт до' if state.active else 'Опрос завершился' }} {{ format_time(state.ends) }} по Москве.</p>
+        {% endif %}
+        <p>Пройдено опросов: <strong>{{ rows|length }}</strong></p>
+    </section>
+    {% if rows %}
+    <section class="management-card">
+        <h2>Сводка</h2>
+        {% for totals in counts[:-1] %}
+        {% set question = questions[loop.index0] %}
+        <h3>{{ question.text }}</h3>
+        <ul>{% for label in question.options %}<li>{{ label }} — {{ totals.get(label, 0) }}</li>{% endfor %}</ul>
+        {% endfor %}
+    </section>
+    <section class="management-card">
+        <h2>Ответы кураторов</h2>
+        {% for row in rows %}
+        <details class="management-card">
+            <summary><strong>{{ row.name or row.username or row.chat_id }}</strong>
+                {% if row.username %} · @{{ row.username }}{% endif %}
+                {% if row.darks %} · Даркстор {{ row.darks }}{% endif %}
+                · {{ format_time(row.submitted) }}</summary>
+            <ol>
+                {% for answer in row.answers %}
+                <li><strong>{{ questions[loop.index0].text }}</strong><br>
+                    {{ answer|join(', ') if answer is not string else (answer or 'Пропущено') }}</li>
+                {% endfor %}
+            </ol>
+        </details>
+        {% endfor %}
+    </section>
+    {% endif %}
+</main>
+</body>
+</html>

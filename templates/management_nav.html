@@ -14,5 +14,8 @@
         {% endif %}
         <a href="{{ url_for('management.registry') }}" {% if management_section == 'registry' %}aria-current="page"{% endif %}>Реестр</a>
         <a href="{{ url_for('management.account_page') }}" {% if management_section == 'accounts' %}aria-current="page"{% endif %}>Учётные записи</a>
+        {% if session.role == 'admin' %}
+        <a href="{{ url_for('admin_curator_survey') }}" {% if management_section == 'survey' %}aria-current="page"{% endif %}>Опросы</a>
+        {% endif %}
     </div>
 </nav>
