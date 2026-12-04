@@ -1038,43 +1038,44 @@ def lookup_bike_point(iot):
         if lat is not None and lon is not None:
             point['lat'] = lat
             point['lon'] = lon
+            point['from_history'] = True
     if point.get('lat') is not None and point.get('lon') is not None:
-        remember_point(iot, point['lat'], point['lon'], point.get('at'))
+        remember_point(iot, point['lat'], point['lon'], 0 if point.get('from_history') else point.get('at'))
     return point
 
 IOT_POINTS_FILE = 'iot_points.json'
+_iot_points_cache_lock = threading.Lock()
 
 def remember_points_bulk(points):
-    saved = read_cache(IOT_POINTS_FILE) or {}
-    if not isinstance(saved, dict):
-        saved = {}
-    changed = False
-    for key, point in (points or {}).items():
-        if not key or not isinstance(point, dict):
-            continue
-        if point.get('lat') is None or point.get('lon') is None:
-            continue
-        row = {'lat': point['lat'], 'lon': point['lon'], 'at': point.get('at') or 0}
-        if saved.get(key) != row:
-            saved[key] = row
-            changed = True
-    if changed:
-        write_cache(IOT_POINTS_FILE, saved)
+    with _iot_points_cache_lock:
+        saved = read_cache(IOT_POINTS_FILE) or {}
+        if not isinstance(saved, dict):
+            saved = {}
+        changed = False
+        for key, point in (points or {}).items():
+            if not key or not isinstance(point, dict):
+                continue
+            if point.get('lat') is None or point.get('lon') is None:
+                continue
+            row = {'lat': point['lat'], 'lon': point['lon'], 'at': point.get('at') or 0}
+            if saved.get(key) != row:
+                saved[key] = row
+                changed = True
+        if changed:
+            path = get_cache_path(IOT_POINTS_FILE)
+            temporary = path + '.tmp'
+            try:
+                with open(temporary, 'w', encoding='utf-8') as handle:
+                    json.dump(saved, handle, ensure_ascii=False)
+                os.replace(temporary, path)
+            except OSError as exc:
+                logger.warning('Не удалось сохранить точки IoT: %s', exc)
 
 def remember_point(iot, lat, lon, at=0):
     if lat is None or lon is None:
         return
-    saved = read_cache(IOT_POINTS_FILE) or {}
-    if not isinstance(saved, dict):
-        saved = {}
     row = {'lat': lat, 'lon': lon, 'at': at or 0}
-    changed = False
-    for token in iot_tokens(iot):
-        if token and saved.get(token) != row:
-            saved[token] = row
-            changed = True
-    if changed:
-        write_cache(IOT_POINTS_FILE, saved)
+    remember_points_bulk({token: row for token in iot_tokens(iot)})
 
 def remembered_point(iot):
     saved = read_cache(IOT_POINTS_FILE) or {}
@@ -1122,9 +1123,9 @@ def sheet_col(header, titles, fallback):
             return index
     return fallback
 
-def load_bike_rows():
+def load_bike_rows(max_age=600):
     now_ts = time.time()
-    if _bike_rows_cache['rows'] and now_ts - _bike_rows_cache['ts'] < 600:
+    if _bike_rows_cache['rows'] and now_ts - _bike_rows_cache['ts'] < max_age:
         return _bike_rows_cache['rows']
     rows = get_sheet_client().worksheet('База данных вело').get_all_values()
     _bike_rows_cache['rows'] = rows or []
@@ -3663,101 +3664,82 @@ def dispute_actor(note):
             return name
     return ''
 
+def resolve_bot_bike(rows, item):
+    frame = str(item.get('serial') or '').strip().upper()
+    letters = str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX')
+    gos = normalize_gos(item.get('gos')).translate(letters)
+    darks = str(item.get('darks') or '').strip()
+    iot = ensure_iot_prefix(normalize_iot(item.get('iot')))
+    matches = []
+    for row in rows[1:]:
+        if darks and _sheet_cell(row, 4) != darks:
+            continue
+        candidate_iot = ensure_iot_prefix(normalize_iot(_sheet_cell(row, 2)))
+        if frame:
+            matched = _sheet_cell(row, 0).upper() == frame
+        elif gos:
+            matched = normalize_gos(_sheet_cell(row, 1)).translate(letters) == gos
+        else:
+            matched = bool(iot and iot == candidate_iot)
+        if matched:
+            matches.append(candidate_iot)
+    return matches[0] if len(matches) == 1 else ''
+
+
+def bot_bike_map(rows, item):
+    result = {'gos': item.get('gos') or '', 'url': '', 'at': '', 'saved': False}
+    iot = resolve_bot_bike(rows, item)
+    if not iot:
+        return {**result, 'error': 'В действующем учёте не найден однозначный IoT для велосипеда'}
+    point = lookup_bike_point(iot)
+    saved = not point or point.get('lat') is None or point.get('lon') is None
+    if saved:
+        point = remembered_point(iot)
+    if not point:
+        return {**result, 'error': 'Нет точки'}
+    from_history = bool(point.get('from_history'))
+    when = ''
+    try:
+        stamp = float(0 if from_history else point.get('at') or 0)
+        if stamp > 1e11:
+            stamp /= 1000
+        if stamp > 0:
+            when = datetime.fromtimestamp(stamp, MSK).strftime('%d.%m.%Y %H:%M')
+    except (ValueError, TypeError, OSError, OverflowError):
+        pass
+    return {**result, 'url': yandex_map_url(point['lat'], point['lon']), 'at': when,
+            'saved': bool(saved or from_history or point.get('online') is False)}
+
+
 @app.route('/api/bot_map')
 def api_bot_map():
     if not bot_hook_ok():
         return jsonify({'success': False, 'error': 'Нет доступа'}), 403
-    iot = resolve_ticket_iot(
-        request.args.get('iot', ''),
-        request.args.get('darks', ''),
-        request.args.get('gos', ''),
-    )
-    if not normalize_iot(iot):
-        return jsonify({'success': False, 'error': 'Нет IoT'})
-    point = lookup_bike_point(iot)
-    if not point or point.get('lat') is None or point.get('lon') is None:
-        return jsonify({'success': False, 'error': 'Нет точки'})
-    lat = point['lat']
-    lon = point['lon']
-    when = ''
-    if point.get('at'):
-        try:
-            when = datetime.fromtimestamp(point['at'] / 1000, MSK).strftime('%d.%m %H:%M')
-        except Exception:
-            when = ''
-    return jsonify({
-        'success': True,
-        'at': when,
-        'url': f'https://yandex.ru/maps/?ll={lon},{lat}&pt={lon},{lat}&z=16&l=map',
-    })
+    result = bot_bike_map(load_bike_rows(max_age=60), request.args)
+    return jsonify({'success': bool(result['url']), **result})
 
-def bike_map_url(iot, darks, gos):
-    iot = resolve_ticket_iot(iot, darks, gos)
-    if not normalize_iot(iot):
-        return ''
-    ensure_xdevice_loop()
-    refresh_xdevice_points(force=False)
-    point = None
-    for token in iot_tokens(iot):
-        found = _xdevice_points.get(token)
-        if found:
-            point = found
-            break
-    if point and point.get('lat') is not None and point.get('lon') is not None:
-        remember_point(iot, point['lat'], point['lon'], point.get('at'))
-        return yandex_map_url(point['lat'], point['lon'])
-    remembered = remembered_point(iot)
-    if remembered:
-        return yandex_map_url(remembered['lat'], remembered['lon'])
-    object_id = (point or {}).get('object_id') or ''
-    lat, lon = (None, None)
-    if object_id:
-        lat, lon = fetch_object_coords(object_id)
-        if lat is None or lon is None:
-            lat, lon = fetch_packet_coords(object_id)
-    if lat is None or lon is None:
-        return ''
-    if point is not None:
-        point['lat'] = lat
-        point['lon'] = lon
-    remember_point(iot, lat, lon, (point or {}).get('at') or 0)
-    return yandex_map_url(lat, lon)
-
-def _bot_map_row(item):
-    return {
-        'gos': item.get('gos') or '',
-        'url': bike_map_url(item.get('iot') or '', item.get('darks') or '', item.get('gos') or ''),
-    }
 
 @app.route('/api/bot_maps', methods=['POST'])
 def api_bot_maps():
     if not bot_hook_ok():
         return jsonify({'success': False, 'error': 'Нет доступа'}), 403
     bikes = (request.json or {}).get('bikes') or []
-    rows = [item for item in bikes[:40] if isinstance(item, dict)]
-    ensure_xdevice_loop()
-    refresh_xdevice_points(force=False)
+    items = [item for item in bikes[:40] if isinstance(item, dict)]
+    if not items:
+        return jsonify({'success': True, 'maps': []})
+    rows = load_bike_rows(max_age=60)
+    pool = ThreadPoolExecutor(max_workers=6)
+    futures = {pool.submit(bot_bike_map, rows, item): index for index, item in enumerate(items)}
+    results = [{'gos': item.get('gos') or '', 'url': '', 'error': 'Геопозиция временно недоступна'} for item in items]
     try:
-        bike_lookup()
-    except Exception:
-        pass
-    maps = []
-    if len(rows) > 1:
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futures = [pool.submit(_bot_map_row, item) for item in rows]
-            try:
-                for future in as_completed(futures, timeout=16):
-                    maps.append(future.result())
-            except FutureTimeout:
-                logger.warning('Часть точек парка не успела прийти, отдаю что уже есть')
-        ready = {item.get('gos') for item in maps}
-        for item in rows:
-            gos = item.get('gos') or ''
-            if gos not in ready:
-                maps.append({'gos': gos, 'url': ''})
-    else:
-        maps = [_bot_map_row(item) for item in rows]
-    return jsonify({'success': True, 'maps': maps})
+        for future in as_completed(futures, timeout=16):
+            results[futures[future]] = future.result()
+    except FutureTimeout:
+        logger.warning('Часть точек парка не успела прийти')
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return jsonify({'success': True, 'maps': results})
+
 
 @app.route('/api/curator_dispute', methods=['POST'])
 def api_curator_dispute():
