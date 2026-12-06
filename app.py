@@ -21,6 +21,7 @@ import secrets
 from functools import wraps
 from werkzeug.security import check_password_hash
 from parts_usage import part_usage
+from field_stats import event_kind, performance, report_time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
@@ -2417,6 +2418,9 @@ def append_master_history(master, action, data):
         'detail': detail,
         'hours': hours,
         'desc': (ticket or {}).get('desc') or data.get('desc') or '',
+        'code': action,
+        'equipment': (ticket or {}).get('type') or '',
+        'created': (ticket or {}).get('created') or '',
     })
 
 WORK_HISTORY_FILE = 'masters_work.json'
@@ -2549,89 +2553,123 @@ def history_kind(item):
         return 'done'
     return 'other'
 
-def stats_bundle(only_name=None, start=None, end=None):
-    now = get_msk_now().replace(tzinfo=None)
-    week = now - timedelta(days=7)
-    month = now - timedelta(days=30)
-    if end is None:
-        end = now.date()
-    if start is None:
-        start = end - timedelta(days=29)
-    try:
-        averages = db.close_hours(60)
-    except Exception:
-        averages = {}
-    people = []
-    names = [only_name] if only_name else master_name_list()
-    local_hours = {}
-    for name in names:
-        week_count = month_count = evac_count = missing_count = replace_count = repairs = 0
-        hours = []
-        period_hours = []
-        for item in history_rows(name):
-            stamp = history_stamp(item)
-            if not stamp:
-                continue
-            kind = history_kind(item)
-            day = stamp.date()
-            if start <= day <= end:
-                if kind == 'done':
-                    repairs += 1
-                elif kind == 'evac':
-                    evac_count += 1
-                elif kind == 'missing':
-                    missing_count += 1
-                elif kind == 'replace':
-                    replace_count += 1
-                if item.get('hours') not in (None, ''):
-                    try:
-                        value = float(item.get('hours'))
-                    except (TypeError, ValueError):
-                        value = None
-                    if value is not None and 0 <= value <= 24 * 21:
-                        period_hours.append(value)
-            if stamp < month:
-                continue
-            month_count += 1
-            if stamp >= week:
-                week_count += 1
-            if item.get('hours') not in (None, ''):
-                try:
-                    value = float(item.get('hours'))
-                except (TypeError, ValueError):
-                    value = None
-                if value is not None and 0 <= value <= 24 * 21:
-                    hours.append(value)
-        if hours:
-            local_hours[name] = round(sum(hours) / len(hours), 1)
-        open_count = 0
+_stats_report_lock = threading.Lock()
+_stats_report_cache = (0, [])
+
+
+def stats_sheet_rows():
+    global _stats_report_cache
+    with _stats_report_lock:
+        stamp, rows = _stats_report_cache
+        if stamp and time.monotonic() - stamp < 300:
+            return rows, 'current'
         try:
-            _, tickets, _ = master_groups(name)
-            open_count = sum(1 for ticket in tickets if is_active_status(ticket.get('status')))
-        except Exception:
-            open_count = 0
-        avg = round(sum(period_hours) / len(period_hours), 1) if period_hours else None
-        if avg is None and start <= (now.date() - timedelta(days=29)):
-            avg = averages.get(name)
-            if avg is None:
-                avg = local_hours.get(name)
-        people.append({
-            'name': name,
-            'open': open_count,
-            'week': week_count,
-            'month': month_count,
-            'repairs': repairs,
-            'evac': evac_count,
-            'missing': missing_count,
-            'replace': replace_count,
-            'avg_hours': avg,
-            'rating': master_rating_value(name, start, end),
-        })
-    known = [person['avg_hours'] for person in people if person.get('avg_hours') is not None]
-    if not known:
-        known = list(averages.values()) or list(local_hours.values())
-    overall = round(sum(known) / len(known), 1) if known else None
-    return {'people': people, 'overall_hours': overall, 'reports': shift_report_items(), 'start': start, 'end': end}
+            rows = get_sheet_client().worksheet('Отчет мастера').get('A:L')
+            _stats_report_cache = (time.monotonic(), rows)
+            return rows, 'current'
+        except Exception as exc:
+            logger.warning('Отчёт мастеров для статистики: %s', type(exc).__name__)
+            return rows, 'cached' if stamp else 'unavailable'
+
+
+def field_stat_events(start, end, names):
+    aliases = {clean_name(name): name for name in names}
+    events = []
+    references = {}
+
+    def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created=''):
+        if not at or not master or clean_name(master) in ('админ', 'бот', 'система'):
+            return
+        master = aliases.setdefault(clean_name(master), master)
+        ref = references.get(uid, {})
+        equipment, plate, created = (value or ref.get(key, '') for key, value in
+                                     (('equipment', equipment), ('plate', plate), ('created', created)))
+        kind = event_kind(code, status, detail, equipment, plate)
+        if not kind:
+            return
+        opened = report_time(created)
+        hours = (at - opened).total_seconds() / 3600 if opened else None
+        events.append({'uid': uid, 'master': master, 'at': at, 'kind': kind, 'priority': priority,
+                       'plate': plate, 'darks': darks, 'hours': hours if hours is not None and hours >= 0 else None})
+
+    rows, archive = stats_sheet_rows()
+    for row in rows[1:]:
+        stamp, master, uid, plate, _, equipment, _, status, detail, comment, darks, created = (
+            _sheet_cell(row, index) for index in range(12))
+        if uid:
+            references[uid] = {'equipment': equipment, 'plate': plate, 'created': created}
+        add(uid, master, report_time(stamp), 1, status=status, detail=f'{detail} {comment}',
+            equipment=equipment, plate=plate, darks=darks, created=created)
+
+    work = work_history_items()
+    if not work and not rows[1:]:
+        for name in names:
+            for row in history_rows(name):
+                action = row.get('action') or {}
+                if isinstance(action, dict):
+                    add('', name, history_stamp(row), 2, code=action.get('action'), status=action.get('label'),
+                        detail=action.get('detail'), plate=action.get('gos'), darks=action.get('darks_number'))
+    for row in work:
+        if not row.get('uid') and rows[1:]:
+            continue
+        add(row.get('uid'), row.get('master'), history_stamp(row), 2, code=row.get('code'), status=row.get('label'),
+            detail=row.get('detail'), plate=row.get('gos'), darks=row.get('darks'), equipment=row.get('equipment'),
+            created=row.get('created'))
+
+    try:
+        for uid, code, name, darks, plate, detail, at, equipment, saved_plate, created in db.field_work_events(start, end):
+            add(uid, name, at, 3, code=code, detail=detail, plate=plate or saved_plate, darks=darks,
+                equipment=equipment, created=created)
+    except Exception as exc:
+        logger.warning('Журнал операций для статистики: %s', type(exc).__name__)
+
+    for task in report_tasks_of(read_queue().get('tasks') or []):
+        data = task.get('data') or {}
+        try:
+            at = datetime.fromtimestamp(float(task['qid'].split('-', 1)[0]), MSK).replace(tzinfo=None)
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+            continue
+        ticket = find_cached_ticket(task.get('uid')) or {}
+        add(task.get('uid'), data.get('master'), at, 4, code=task.get('type'),
+            detail=data.get('parts') or data.get('detail') or data.get('reason'),
+            plate=data.get('gos') or ticket.get('gos'), darks=data.get('darks_number') or ticket.get('darks'),
+            equipment=ticket.get('type'), created=ticket.get('created'))
+    return events, archive
+
+
+def stats_bundle(start, end):
+    today = get_msk_now().date()
+    names = master_name_list()
+    events, archive = field_stat_events(min(start, today - timedelta(days=29)), max(end, today))
+    active = {name: sum(is_active_status(ticket.get('status')) for ticket in (get_master_cache(name) or {}).get('tickets', []))
+              for name in names}
+    aliases = {clean_name(name): name for name in names}
+    ratings = {}
+    rating_rows = {}
+    for item in load_ratings().get('items') or []:
+        day = rating_on_day(item)
+        name = aliases.get(clean_name(item.get('master')))
+        try:
+            score = int(item.get('score'))
+        except (TypeError, ValueError):
+            continue
+        if name and day and start <= day <= end and 1 <= score <= 5:
+            key = (name, day, item.get('darks'), item.get('chat_id') or item.get('curator'))
+            rating_rows[key] = item
+    for key, item in rating_rows.items():
+        ratings.setdefault(key[0], []).append(int(item['score']))
+    people, overall = performance(events, names, start, end, today, active, ratings)
+    reports = []
+    for row in shift_report_items():
+        try:
+            day = datetime.strptime(row.get('date') or '', '%Y-%m-%d').date()
+        except ValueError:
+            continue
+        if start <= day <= end:
+            reports.append(row)
+    return {'people': people, 'overall_hours': overall, 'reports': reports,
+            'ratings': list(reversed(list(rating_rows.values()))), 'archive': archive}
+
 
 def append_shift_sheet(item):
     book = get_sheet_client()
@@ -6999,16 +7037,7 @@ def admin_suspicious():
 def admin_stats():
     if session.get('role') != 'admin':
         return redirect(url_for('login_page'))
-    today = get_msk_now().date()
-    def period_day(value, fallback):
-        try:
-            return datetime.strptime(value or '', '%Y-%m-%d').date()
-        except ValueError:
-            return fallback
-    start = period_day(request.args.get('start'), today - timedelta(days=29))
-    end = period_day(request.args.get('end'), today)
-    if end < start:
-        start, end = end, start
+    start, end = stats_period(request.args)
     bundle = stats_bundle(start=start, end=end)
     reports = sorted(bundle['reports'], key=lambda row: (row.get('date') or '', row.get('master') or ''), reverse=True)
     expenses = [row for row in reports if (row.get('expenses') or '').strip()]
@@ -7018,11 +7047,25 @@ def admin_stats():
         overall=bundle['overall_hours'],
         reports=reports[:80],
         expenses=expenses[:80],
-        ratings=list(reversed(load_ratings().get('items') or []))[:40],
+        ratings=bundle['ratings'][:40],
+        archive=bundle['archive'],
         now=get_msk_now().strftime('%d.%m.%Y %H:%M'),
         start=start.isoformat(),
         end=end.isoformat(),
     )
+
+
+def stats_period(args):
+    today = get_msk_now().date()
+    days = 7 if args.get('period') == '7' else 30
+
+    def day(key, fallback):
+        try:
+            return datetime.strptime(args.get(key, ''), '%Y-%m-%d').date()
+        except ValueError:
+            return fallback
+
+    return sorted((day('start', today - timedelta(days=days - 1)), day('end', today)))
 
 @app.route('/admin/stats/parts')
 @login_required
@@ -7071,9 +7114,13 @@ def master_stats(name):
     blocked = guard_shift(name)
     if blocked:
         return blocked
-    bundle = stats_bundle(name)
-    person = bundle['people'][0] if bundle['people'] else {'name': name, 'open': 0, 'week': 0, 'month': 0, 'avg_hours': None, 'rating': None}
-    return render_template('master_stats.html', name=name, person=person, overall=bundle['overall_hours'])
+    start, end = stats_period(request.args)
+    bundle = stats_bundle(start, end)
+    person = next((person for person in bundle['people'] if same_master(person['name'], name)), None)
+    if person is None:
+        person = performance([], [name], start, end, get_msk_now().date(), {}, {})[0][0]
+    return render_template('master_stats.html', name=name, person=person, overall=bundle['overall_hours'],
+                           start=start, end=end, archive=bundle['archive'])
 
 @app.route('/master/<name>/report')
 @login_required

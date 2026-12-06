@@ -19,16 +19,28 @@
 <body class="ui ui-field">
     <a class="back" href="/master/{{ name }}">← Маршрут</a>
     <h1>Статистика</h1>
+    <p><a href="?period=7">7 дней</a> · <a href="?period=30">30 дней</a></p>
+    <p>{{ start.strftime('%d.%m.%Y') }} – {{ end.strftime('%d.%m.%Y') }}</p>
+    {% if archive != 'current' %}<p>Архив Google временно недоступен. За старые даты данные могут быть неполными.</p>{% endif %}
     <div class="stat-grid">
-        <div class="stat-card"><span>Ваше среднее время</span><b>{% if person.avg_hours is not none %}{{ person.avg_hours }} ч{% else %}—{% endif %}</b></div>
-        <div class="stat-card"><span>Среднее по всем</span><b>{% if overall is not none %}{{ overall }} ч{% else %}—{% endif %}</b></div>
-        <div class="stat-card"><span>Закрыто за 7 дней</span><b>{{ person.week }}</b></div>
-        <div class="stat-card"><span>Закрыто за 30 дней</span><b>{{ person.month }}</b></div>
+        <div class="stat-card"><span>Выполнено ремонтов</span><b>{{ person.repairs }}</b></div>
+        <div class="stat-card"><span>Дней с отметками</span><b>{{ person.days }}</b></div>
+        <div class="stat-card"><span>Ремонтов за день с отметками</span><b>{{ person.rate if person.rate is not none else '—' }}</b></div>
+        <div class="stat-card"><span>Типичное время закрытия ремонта</span><b>{% if person.median_hours is not none %}{{ person.median_hours }} ч{% else %}—{% endif %}</b><span>От создания заявки, {{ person.duration_count }} с датами.</span></div>
         <div class="stat-card"><span>Сейчас в маршруте</span><b>{{ person.open }}</b></div>
-        <div class="stat-card"><span>Поставлен статус «Эвакуация»</span><b>{{ person.evac }}</b></div>
-        <div class="stat-card"><span>Вело не было за 30 дней</span><b>{{ person.missing }}</b></div>
+        <div class="stat-card"><span>Отметок об эвакуации</span><b>{{ person.evac }}</b></div>
+        <div class="stat-card"><span>Вело отсутствовал</span><b>{{ person.missing }}</b></div>
         <div class="stat-card"><span>Заменено велосипедов</span><b>{{ person.replace }}</b></div>
-        <div class="stat-card wide"><span>Ваша оценка</span><b>{% if person.rating is not none %}{{ person.rating }}{% else %}пока нет{% endif %}</b><span>Средняя оценка кураторов.</span></div>
+        <div class="stat-card"><span>Заявки по АКБ и зарядкам</span><b>{{ person.power }}</b></div>
+        <div class="stat-card"><span>Оставлено на доделку</span><b>{{ person.followup }}</b></div>
+        <div class="stat-card wide"><span>Оценка кураторов за период</span><b>{{ person.rating if person.rating is not none else '—' }}</b><span>Количество оценок {{ person.rating_count }}.</span></div>
+        {% if person.repair_days %}
+        <div class="stat-card wide">
+            <details><summary>Ремонты по дням</summary>
+                <ul>{% for day, count in person.repair_days %}<li>{{ day.strftime('%d.%m') }} — {{ count }}</li>{% endfor %}</ul>
+            </details>
+        </div>
+        {% endif %}
     </div>
 </body>
 </html>

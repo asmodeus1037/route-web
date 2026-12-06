@@ -613,6 +613,28 @@ def save_shift_report(report):
             conn.close()
 
 
+def field_work_events(start, end):
+    if not _state.get('configured') or psycopg2 is None:
+        return []
+    conn = _connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT w.uid, w.action, w.master, w.darks, w.gos, w.note,
+                       w.created_at AT TIME ZONE 'Europe/Moscow', t.type, t.gos, t.created_at
+                FROM work_log w
+                LEFT JOIN tickets t ON t.uid = w.uid
+                WHERE w.created_at >= (%s::date::timestamp AT TIME ZONE 'Europe/Moscow')
+                  AND w.created_at < (((%s::date + 1)::timestamp) AT TIME ZONE 'Europe/Moscow')
+                  AND w.action IN ('done', 'fail', 'evacuation', 'replace_yes', 'taken_no_replace', 'replace_no',
+                                   'redo', 'transit_replace', 'evacuation_and_replace', 'transit_bulk_close')
+                  AND COALESCE(w.master, '') <> ''
+            """, (start, end))
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+
 def close_hours(days=60):
     """Среднее время от создания заявки до статуса «выполнено», часы."""
     if not _state.get('configured') or psycopg2 is None:

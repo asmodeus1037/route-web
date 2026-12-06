@@ -8,10 +8,15 @@
     <link rel="stylesheet" href="/static/css/admin.css?v=26">
     <style>
         body { padding: 16px; }
-        .wrap { max-width: 980px; margin: 0 auto; }
+        .wrap { max-width: 1320px; margin: 0 auto; }
         h1 { font-size: 26px; margin: 0 0 6px; }
         .muted { color: #64748b; margin-bottom: 16px; }
-        .switch { display: flex; gap: 8px; margin-bottom: 14px; }
+        .switch { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+        .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; margin: 14px 0; }
+        .kpi { padding: 14px; background: #fff; border: 1px solid #dfe7ef; border-radius: 12px; }
+        .kpi strong { display: block; font-size: 24px; }
+        .stat-help { font-size: 13px; color: #475569; }
+        .stats-table th, .stats-table td { min-width: 86px; }
         .switch a { color:#0f172a; text-decoration:none; }
         .switch button, .switch a { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 800; cursor: pointer; }
         .switch button.on { background: #0f172a; color: #fff; }
@@ -26,9 +31,10 @@
 <body class="ui ui-admin-page">
     <div class="wrap">
         <a class="back" href="/admin">← К заявкам</a>
-        <h1>Статистика</h1>
+        <h1>Производительность выездных мастеров</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
-        <p class="muted">Период задаёте сами. «Выполнено ремонтов» — закрытия со статусом выполнено. Среднее — часы от создания заявки до закрытия за этот период. Оценка — среднее от кураторов. {{ now }}</p>
+        {% if archive != 'current' %}<p class="ui-notice">Архив Google {{ 'временно недоступен. Показана последняя сохранённая копия и записи сервера.' if archive == 'cached' else 'недоступен. За старые даты данные могут быть неполными.' }}</p>{% endif %}
+        <div class="switch"><a href="?period=7">7 дней</a><a href="?period=30">30 дней</a></div>
         <form method="get" style="display:flex;gap:8px;align-items:end;margin-bottom:14px;flex-wrap:wrap;">
             <label>С <input type="date" name="start" value="{{ start }}"></label>
             <label>По <input type="date" name="end" value="{{ end }}"></label>
@@ -40,20 +46,32 @@
             <a href="{{ url_for('admin_parts_usage') }}">Расход запчастей</a>
         </div>
         <div id="masters">
-            <div class="ui-table-scroll"><table>
-                <tr><th>Мастер</th><th>Выполнено ремонтов</th><th>Поставлен статус «Эвакуация»</th><th>Вело отсутствовал</th><th>Заменено велосипедов</th><th>Среднее</th><th>Оценка</th></tr>
+            <div class="kpis">
+                <div class="kpi"><strong>{{ people|sum(attribute='repairs') }}</strong>Ремонтов</div>
+                <div class="kpi"><strong>{{ people|sum(attribute='replace') }}</strong>Замен велосипедов</div>
+                <div class="kpi"><strong>{{ people|sum(attribute='evac') }}</strong>Отметок об эвакуации</div>
+                <div class="kpi"><strong>{{ overall ~ ' ч' if overall is not none else '—' }}</strong>Медиана закрытия ремонта</div>
+            </div>
+            <div class="ui-table-scroll"><table class="stats-table">
+                <tr><th>Мастер</th><th>Ремонты</th><th>Дни с отметками</th><th>Ремонтов за такой день</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>АКБ / зарядки</th><th>Медиана, ч</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
                 {% for person in people %}
                 <tr>
-                    <td>{{ person.name }}</td>
+                    <td><strong>{{ person.name }}</strong></td>
                     <td>{{ person.repairs }}</td>
+                    <td>{{ person.days }}</td>
+                    <td>{{ person.rate if person.rate is not none else '—' }}</td>
+                    <td>{{ person.replace }}</td>
                     <td>{{ person.evac }}</td>
                     <td>{{ person.missing }}</td>
-                    <td>{{ person.replace }}</td>
-                    <td>{% if person.avg_hours is not none %}{{ person.avg_hours }} ч{% else %}—{% endif %}</td>
-                    <td>{% if person.rating is not none %}{{ person.rating }}{% else %}нет оценок{% endif %}</td>
+                    <td>{{ person.power }}</td>
+                    <td>{% if person.median_hours is not none %}{{ person.median_hours }}<br><small>{{ person.duration_count }} с датами</small>{% else %}—{% endif %}</td>
+                    <td>{% if person.rating is not none %}{{ person.rating }}<br><small>{{ person.rating_count }} оценок</small>{% else %}—{% endif %}</td>
+                    <td>{{ person.open }}</td>
+                    <td><details><summary>{{ person.followup + person.refusal + person.other }}</summary>Доделать {{ person.followup }}<br>Отказы {{ person.refusal }}<br>Прочие закрытия {{ person.other }}</details></td>
                 </tr>
                 {% endfor %}
             </table></div>
+            <p class="stat-help">Ремонт учитывается по номеру заявки. Дни с отметками включают дни, когда мастер оставил хотя бы один результат. Время закрытия считается от создания заявки до отметки о ремонте, включая ожидание и дорогу. Медиана — время, за которое закрыли половину ремонтов с известными датами.</p>
         </div>
         <div id="expenses" style="display:none;">
             <div class="ui-table-scroll"><table>
