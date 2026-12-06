@@ -2572,15 +2572,19 @@ def stats_sheet_rows():
             return rows, 'cached' if stamp else 'unavailable'
 
 
+def stats_master_key(name):
+    return 'транзит' if is_transit_master(name) else clean_name(name)
+
+
 def field_stat_events(start, end, names):
-    aliases = {clean_name(name): name for name in names}
+    aliases = {stats_master_key(name): name for name in names}
     events = []
     references = {}
 
     def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created=''):
         if not at or not master or clean_name(master) in ('админ', 'бот', 'система'):
             return
-        master = aliases.setdefault(clean_name(master), master)
+        master = aliases.setdefault(stats_master_key(master), master)
         ref = references.get(uid, {})
         equipment, plate, created = (value or ref.get(key, '') for key, value in
                                      (('equipment', equipment), ('plate', plate), ('created', created)))
@@ -2639,16 +2643,16 @@ def field_stat_events(start, end, names):
 
 def stats_bundle(start, end):
     today = get_msk_now().date()
-    names = master_name_list()
+    names = list({stats_master_key(name): name for name in reversed(master_name_list())}.values())
     events, archive = field_stat_events(min(start, today - timedelta(days=29)), max(end, today))
     active = {name: sum(is_active_status(ticket.get('status')) for ticket in (get_master_cache(name) or {}).get('tickets', []))
               for name in names}
-    aliases = {clean_name(name): name for name in names}
+    aliases = {stats_master_key(name): name for name in names}
     ratings = {}
     rating_rows = {}
     for item in load_ratings().get('items') or []:
         day = rating_on_day(item)
-        name = aliases.get(clean_name(item.get('master')))
+        name = aliases.get(stats_master_key(item.get('master')))
         try:
             score = int(item.get('score'))
         except (TypeError, ValueError):
@@ -7065,7 +7069,8 @@ def stats_period(args):
         except ValueError:
             return fallback
 
-    return sorted((day('start', today - timedelta(days=days - 1)), day('end', today)))
+    end = day('end', today)
+    return sorted((day('start', end - timedelta(days=days - 1)), end))
 
 @app.route('/admin/stats/parts')
 @login_required
