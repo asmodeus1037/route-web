@@ -2644,7 +2644,7 @@ def field_stat_events(start, end, names):
 def stats_bundle(start, end):
     today = get_msk_now().date()
     names = list({stats_master_key(name): name for name in reversed(master_name_list())}.values())
-    events, archive = field_stat_events(min(start, today - timedelta(days=29)), max(end, today))
+    events, archive = field_stat_events(min(start, today - timedelta(days=29)), max(end, today), names)
     active = {name: sum(is_active_status(ticket.get('status')) for ticket in (get_master_cache(name) or {}).get('tickets', []))
               for name in names}
     aliases = {stats_master_key(name): name for name in names}
