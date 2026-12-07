@@ -18,6 +18,12 @@
         .review-card dd { margin: 0; overflow-wrap: anywhere; }
         .review-card h2 { margin-top: 0; }
         .review-action { margin-top: 12px; }
+        .review-list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+        .review-list-tools p, .review-list-tools form { margin: 0; }
+        .review-problem, .review-list-tools .review-problem { color: #962126; font-weight: 700; }
+        .ui .ui-table-scroll .review-problem-row > td { background: #fee7e7; color: #762026; }
+        .ui .ui-table-scroll .review-problem-row > td:first-child { box-shadow: inset 4px 0 #c33c43; }
+        .ui .review-error { background: #fee7e7; border-color: #e6a2a3; color: #762026; }
     </style>
 </head>
 <body class="ui ui-admin-page">
@@ -26,8 +32,20 @@
     <h1>Сверка замен</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
     {% if not detail and not unavailable %}
-        <p><a class="btn btn-view" href="{{ url_for('admin_replacements') }}">На сверке</a>
-        <a class="btn btn-view" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a></p>
+        <div class="review-list-tools">
+            <a class="btn btn-view" href="{{ url_for('admin_replacements') }}">На сверке</a>
+            <a class="btn btn-view" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a>
+            {% if not sent %}
+                {% if records %}
+                <form method="post" action="{{ url_for('batch_check_replacements') }}"
+                      onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Проверяем…'">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <button class="btn btn-primary" type="submit">Массовая сверка</button>
+                </form>
+                {% endif %}
+                <p>Ждут сверки <strong>{{ waiting }}</strong>{% if problem %} · <span class="review-problem">С расхождениями {{ problem }}</span>{% endif %}</p>
+            {% endif %}
+        </div>
     {% endif %}
     {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
     {% if unavailable %}
@@ -46,7 +64,7 @@
                 <p>Журнал Транзита: {{ 'отправлено' if 'report' in task.get('delivery_steps', []) else 'сервер отправляет автоматически' }}.</p>
             {% endif %}
             {% if review.issues %}
-                <ul class="ui-notice ui-notice--warning">{% for issue in review.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+                <ul class="ui-notice review-error">{% for issue in review.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
             {% endif %}
             {% if record.sent %}
                 <p class="ui-notice">Отправлено в Google · строка {{ review.row }} · {{ review.sent_by }}</p>
@@ -109,11 +127,14 @@
                 {% set task = record.task %}
                 {% set data = task.data %}
                 {% set bikes = record.review.bikes or [data.old_data, data.new_data] %}
-                <tr>
+                <tr{% if record.review.state == 'issues' %} class="review-problem-row"{% endif %}>
                     <td><a href="{{ url_for('admin_replacements', uid=task.uid) }}">{{ task.uid }}</a><br>{{ data.kind or 'Эвакуация' }} · {{ data.date }}</td>
                     <td>{{ data.master }}</td><td>{{ data.darks_number }} {{ data.address }}</td>
                     {% for bike in bikes %}<td>{{ bike.gos or '—' }}<br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
-                    <td>{{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}</td>
+                    <td>
+                        {{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}
+                        {% if record.review.state == 'issues' and record.review.issues %}<br><small>{{ record.review.issues[0] }}</small>{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
             </tbody>

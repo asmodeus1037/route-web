@@ -2262,6 +2262,14 @@ function refreshQueueStatus() {
                     ? ('В таблицу ещё не дошло: ' + data.count)
                     : 'Таблица догоняет сама';
             }
+            var replacementWaiting = document.getElementById('replacementWaiting');
+            if (replacementWaiting && typeof data.replacement_waiting === 'number') {
+                var waiting = data.replacement_waiting;
+                if (replacementWaiting.textContent !== String(waiting || '')) {
+                    replacementWaiting.textContent = waiting || '';
+                }
+                replacementWaiting.hidden = !waiting;
+            }
             var rows = document.querySelectorAll('.ticket-row');
             for (var j = 0; j < rows.length; j++) {
                 var uid = rows[j].getAttribute('data-uid');
