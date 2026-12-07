@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Тестовая АКБ · маршрут NFC</title>
+    <link rel="stylesheet" href="/static/css/page-caret.css?v=2">
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #edf2f7; color: #162a41; font: 16px/1.45 system-ui, sans-serif; }
+        main { width: min(100% - 32px, 480px); margin: 28px auto; }
+        section { background: white; border: 1px solid #d5e0ec; border-radius: 16px; padding: 18px; margin-bottom: 12px; }
+        h1 { margin: 0; font-size: 30px; letter-spacing: -.025em; }
+        h2 { margin: 0 0 8px; font-size: 18px; }
+        p { margin: 6px 0 12px; }
+        .state { padding: 12px; background: #edf5ff; border-radius: 8px; font-weight: 750; }
+        .state[data-status="ready"] { background: #dcefe1; color: #195e35; }
+        .state[data-status="waiting"] { background: #fff0cd; color: #6a4109; }
+        .buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        button { min-height: 46px; padding: 8px; border: 1px solid #b9c9de; border-radius: 8px; background: #fff; color: #18395b; font: inherit; font-weight: 650; cursor: pointer; }
+        button:hover, button:focus-visible { border-color: #215e9e; }
+        button[data-action="ready"] { background: #20623d; color: white; border-color: #20623d; }
+        button:disabled { opacity: .58; cursor: default; }
+        ol { margin: 6px 0 12px; padding-left: 22px; }
+        li { margin-bottom: 5px; }
+        time, .muted { color: #536981; font-size: 14px; }
+    </style>
+    <script defer src="/static/js/battery-nfc-demo.js?v=1"></script>
+</head>
+<body>
+<main data-battery-demo>
+    <section>
+        <p class="muted">Тестовая карточка</p>
+        <h1>АКБ-ТЕСТ-001</h1>
+        <p>Vanta · 20</p>
+        <p class="state" id="battery-state" aria-live="polite">Ждёт приёмки</p>
+        <div class="buttons" role="group" aria-label="Действия с аккумулятором">
+            <button type="button" data-action="received">Принял</button>
+            <button type="button" data-action="repair">Взял в ремонт</button>
+            <button type="button" data-action="waiting">Ждёт запчасть</button>
+            <button type="button" data-action="ready">Готова</button>
+        </div>
+    </section>
+    <section>
+        <h2>История действий</h2>
+        <p class="muted" id="battery-storage">Сохраняется в браузере на этом телефоне.</p>
+        <p id="battery-empty">Действий пока нет.</p>
+        <ol id="battery-history" hidden></ol>
+        <button type="button" id="battery-reset" hidden>Начать тест заново</button>
+    </section>
+    <noscript><p>Для проверки кнопок включите JavaScript в браузере.</p></noscript>
+</main>
+</body>
+</html>

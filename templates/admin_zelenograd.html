@@ -42,6 +42,7 @@
         <a href="{{ url_for('admin_zelenograd') }}" {% if warehouse == 'zelenograd' %}aria-current="page"{% endif %}>Зеленоград</a>
         <a href="{{ url_for('admin_zelenograd', warehouse='ceh') }}" {% if warehouse == 'ceh' %}aria-current="page"{% endif %}>Цех-склад</a>
         <a href="{{ url_for('admin_purchase') }}">Закупки</a>
+        <a href="{{ url_for('battery_nfc_demo') }}">Тест АКБ</a>
     </nav>
     {% if warehouse == 'ceh' %}
     <h2>Цех-склад</h2>

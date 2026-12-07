@@ -5869,7 +5869,8 @@ def restrict_workshop_accounts():
     if session.get('role') not in ('shop', 'shop_admin'):
         return None
     endpoint = request.endpoint or ''
-    public = {'login_page', 'api_login', 'auto_login', 'logout', 'static', 'static_files', 'service_worker'}
+    public = {'login_page', 'api_login', 'auto_login', 'logout', 'static', 'static_files', 'service_worker',
+              'battery_nfc_demo'}
     approvals = {'management.disposal_reviews', 'management.disposal_photo', 'management.decide_disposal'}
     if session.get('role') == 'shop_admin' and endpoint in approvals:
         return None
@@ -7918,6 +7919,12 @@ def api_parts_catalog():
     parts_now()
     return jsonify({'parts': field_writeoff_names(PARTS), 'stock_names': FIELD_PART_STOCK_NAMES,
                     'default_quantities': FIELD_PART_DEFAULT_QUANTITIES})
+
+
+@app.get('/battery-test')
+def battery_nfc_demo():
+    return render_template('battery_nfc_demo.html')
+
 
 @app.route('/admin/zelenograd', methods=['GET', 'POST'])
 @login_required
