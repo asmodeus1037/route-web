@@ -6043,7 +6043,7 @@ def replacement_waiting_count():
     if not db.status().get('configured'):
         return None
     try:
-        return db.replacement_waiting_count()
+        return db.replacement_waiting_count(REPLACEMENT_REVIEW_SOURCE)
     except Exception as exc:
         logger.warning('Счётчик сверки замен: %s', type(exc).__name__)
         return None
@@ -8874,24 +8874,8 @@ def api_get_bike_data():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
+REPLACEMENT_REVIEW_SOURCE = 'bike-database-v1'
 _replacement_inventory_cache = (0, None)
-
-
-def replacement_registry_rows(column_count):
-    client = get_gspread_client()
-    transport = getattr(client, 'http_client', client)
-    url = 'https://sheets.googleapis.com/v4/spreadsheets/1BoZ7GFmL2q56bjqt1CFVV_PeqnKVaeb3anTJkf0s6xA/values:batchGetByDataFilter'
-    response = transport.request('post', url, json={
-        'dataFilters': [{'gridRange': {'sheetId': 1658833390, 'endColumnIndex': column_count}}],
-    }).json()
-    ranges = response.get('valueRanges') or []
-    return ranges[0]['valueRange'].get('values', []) if ranges else []
-
-
-def replacement_identity_columns(rows):
-    header = rows[0] if rows else []
-    return [sheet_col(header, columns, -1) for columns in
-            (['s/n', 'номер рамы'], ['гос', 'гос номер', 'госномер'], ['iot', 'номер iot'])]
 
 
 def replacement_inventory(force=False):
@@ -8899,19 +8883,23 @@ def replacement_inventory(force=False):
     cached_at, cached = _replacement_inventory_cache
     if not force and cached is not None and time.monotonic() - cached_at < 20:
         return cached
-    rows = replacement_registry_rows(3)
-    columns = replacement_identity_columns(rows)
+    book = get_sheet_client()
+    rows = book.values_get("'База данных вело'!A:E").get('values', [])
+    header = rows[0] if rows else []
+    fields = (['s/n', 'номер рамы'], ['гос', 'гос номер', 'госномер'], ['iot', 'номер iot'],
+              ['адрес'], ['дарк', 'даркстор', 'дс', 'номер дс'])
+    columns = [sheet_col(header, names, -1) for names in fields]
     if min(columns) < 0:
-        rows = replacement_registry_rows(10)
-        columns = replacement_identity_columns(rows)
+        rows = book.values_get("'База данных вело'!A:Z").get('values', [])
+        columns = [sheet_col(rows[0] if rows else [], names, -1) for names in fields]
     if min(columns) < 0:
-        raise ValueError('В «Общее» не найдены колонки рамы, госномера и IoT.')
+        raise ValueError('В «База данных вело» не найдены колонки рамы, госномера, IoT, адреса и даркстора.')
     bikes, frames, modules = {}, {}, {}
     for position, row in enumerate(rows[1:], 2):
-        serial, gos, iot = (_sheet_cell(row, index) for index in columns)
+        serial, gos, iot, address, dark = (_sheet_cell(row, index) for index in columns)
         iot = ensure_iot_prefix(normalize_iot(iot))
         frame = re.sub(r'\s+', '', serial).upper()
-        bikes[position] = {'serial': serial, 'gos': gos.upper(), 'iot': iot}
+        bikes[position] = {'serial': serial, 'gos': gos.upper(), 'iot': iot, 'address': address, 'dark': dark}
         if frame.strip('0'):
             frames.setdefault(frame, []).append(position)
         if iot.removeprefix('25-').strip('0'):
@@ -8944,30 +8932,53 @@ def check_replacement_bikes(inventory, bikes):
         by_module = modules.get(iot, [])
         position = by_module[0] if len(by_module) == 1 else None
         actual = inventory_bikes.get(position, {})
-        suggestions.append(actual)
+        candidate_frame = re.sub(r'\s+', '', actual.get('serial', '')).upper()
+        unique_frame = position is not None and frames.get(candidate_frame) == [position]
+        suggestions.append({**actual, 'unique_frame': unique_frame} if actual else {})
         matches.append(position)
-        checked.append(actual.copy())
-        if not position or len(by_frame) != 1 or by_frame != by_module:
-            issues.append(f'{label}: рама и IoT должны однозначно совпадать в листе «Общее».')
+        checked.append({field: actual.get(field, '') for field in ('serial', 'gos', 'iot')})
+        if not by_module:
+            issues.append(f'{label}: IoT {bike.get("iot") or "—"} не найден в «База данных вело».')
+        elif not position:
+            issues.append(f'{label}: IoT {iot} записан за несколькими велосипедами в «База данных вело».')
+        elif not unique_frame:
+            issues.append(f'{label}: рама по IoT {iot} отсутствует или записана несколько раз в «База данных вело».')
+        elif len(by_frame) != 1 or by_frame != by_module:
+            issues.append(f'{label}: введённая рама не совпадает с рамой по IoT {iot} в «База данных вело».')
+        if not actual:
             continue
         supplied_plate = act_bike_key(bike.get('gos'))
         previous_plate = act_bike_key(checked[0].get('gos', ''))
-        if label == 'Отдали' and not actual['gos'] and supplied_plate and supplied_plate == previous_plate:
+        if label == 'Отдали' and not actual['gos'] and supplied_plate.strip('0') and supplied_plate == previous_plate:
             checked[1]['gos'] = checked[0]['gos']
-            continue
-        if not supplied_plate.strip('0') or supplied_plate != act_bike_key(actual['gos']):
-            issues.append(f'{label}: в «Общее» госномер {actual["gos"] or "не указан"}, введено {bike.get("gos") or "—"}.')
+        elif not supplied_plate.strip('0') or supplied_plate != act_bike_key(actual['gos']):
+            issues.append(f'{label}: в «База данных вело» госномер {actual["gos"] or "не указан"}, введено {bike.get("gos") or "—"}.')
     if matches[0] is not None and matches[0] == matches[1]:
         issues.append('«Забрали» и «Отдали» должны быть двумя разными велосипедами.')
     return checked, issues, suggestions
 
 
-def checked_replacement(task, review, bikes, notes, inventory):
+def checked_replacement(task, review, bikes, notes, inventory, darks_number):
     checked, issues, suggestions = check_replacement_bikes(inventory, bikes)
-    if not str(task['data'].get('darks_number') or '').strip() or not task['data'].get('address'):
-        issues.append('В заявке не указан номер или адрес даркстора.')
+    original = task['data']
+    old, new = suggestions
+    registered_dark = (old.get('dark') or '').strip()
+    if not re.fullmatch(r'[0-9]+', darks_number):
+        issues.append('Укажите номер даркстора цифрами.')
+    if old and not re.fullmatch(r'[0-9]+', registered_dark):
+        issues.append(f'Забрали: в рабочей базе у велосипеда указан «{registered_dark or "—"}», нужен номер даркстора.')
+    elif registered_dark and darks_number != registered_dark:
+        issues.append(f'Даркстор: в заявке {darks_number or "—"}, в рабочей базе {registered_dark}.')
+    if new and clean_name(new.get('dark')) != 'склад':
+        issues.append(f'Отдали: в рабочей базе указан «{new.get("dark") or "—"}». Для замены велосипед должен быть на складе.')
+    address = old.get('address') or (darks_ref.get(darks_number) or {}).get('address')
+    if not address and str(original.get('darks_number') or '').strip() == darks_number:
+        address = original.get('address')
+    if not issues and not address:
+        issues.append(f'В рабочей базе не найден адрес даркстора {darks_number}.')
     result = {
-        'bikes': bikes, 'notes': notes, 'issues': issues, 'suggestions': suggestions,
+        'source': REPLACEMENT_REVIEW_SOURCE, 'bikes': bikes, 'notes': notes, 'issues': issues,
+        'darks_number': darks_number, 'address': address or '', 'suggestions': suggestions,
         'comparison': [frame_comparison(bike.get('serial'), found.get('serial'))
                        for bike, found in zip(bikes, suggestions)],
         'checked': checked if not issues else [],
@@ -8976,9 +8987,19 @@ def checked_replacement(task, review, bikes, notes, inventory):
     if all(review.get(key) == value for key, value in result.items()):
         return review
     audit = {'actor': session.get('master_login'), 'at': get_msk_now().isoformat(),
-             'bikes': bikes, 'notes': notes, 'issues': issues}
+             'bikes': bikes, 'darks_number': darks_number, 'notes': notes, 'issues': issues}
     return {**review, **result, 'version': secrets.token_urlsafe(16),
             'history': review.get('history', []) + [audit]}
+
+
+def replacement_darks_number(task, review):
+    return str(review.get('darks_number', task['data'].get('darks_number')) or '').strip()
+
+
+def replacement_export_task(task, review):
+    data = task['data']
+    return {**task, 'data': {**data, 'darks_number': replacement_darks_number(task, review),
+                             'address': review.get('address') or data.get('address') or ''}}
 
 
 @app.get('/admin/replacements')
@@ -8995,6 +9016,11 @@ def admin_replacements():
         return render_template('admin_replacements.html', records=[], unavailable=True), 503
     if uid and not records:
         abort(404)
+    for record in records:
+        review = record['review']
+        if not record['sent'] and review.get('source') != REPLACEMENT_REVIEW_SOURCE and review.get('state') != 'sending':
+            record['review'] = {**review, 'state': 'recheck' if review else '', 'suggestions': [], 'comparison': [],
+                                'issues': []}
     if not sent and not uid:
         records.sort(key=lambda record: record['review'].get('state') != 'issues')
     waiting = sum(record['review'].get('state') not in ('checked', 'sending') for record in records)
@@ -9028,7 +9054,8 @@ def batch_check_replacements():
                 task, review = record['task'], record['review']
                 data = task['data']
                 bikes = review.get('bikes') or [data.get(key) or {} for key in ('old_data', 'new_data')]
-                result = checked_replacement(task, review, bikes, review.get('notes', ''), inventory)
+                result = checked_replacement(task, review, bikes, review.get('notes', ''), inventory,
+                                             replacement_darks_number(task, review))
                 problem += result['state'] == 'issues'
                 if result is not review:
                     checks.append((task['uid'], result))
@@ -9069,37 +9096,39 @@ def review_replacement(uid):
                 bikes = [{field: request.form.get(prefix + '_' + field, '').strip()
                           for field in ('serial', 'gos', 'iot')} for prefix in ('old', 'new')]
                 notes = request.form.get('notes', '').strip()
-                if any(len(value) > 80 for bike in bikes for value in bike.values()) or len(notes) > 500:
+                darks_number = request.form.get('darks_number', replacement_darks_number(task, review)).strip()
+                if any(len(value) > 80 for bike in bikes for value in bike.values()) or len(notes) > 500 or len(darks_number) > 20:
                     flash('Проверьте длину номеров и комментария.')
                     return redirect(back, code=303)
                 retry = review.get('state') == 'issues' and bikes == review.get('bikes')
-                result = checked_replacement(task, review, bikes, notes, replacement_inventory(force=retry))
+                result = checked_replacement(task, review, bikes, notes, replacement_inventory(force=retry), darks_number)
                 if result is not review:
                     db.save_replacement_review(uid, result)
                 flash('Найдены расхождения. Исправьте данные и повторите проверку.' if result['issues'] else
                       'Проверка пройдена. Теперь можно отправить замену в Google.')
             elif (review.get('state') not in ('checked', 'sending')
+                  or (review.get('state') == 'checked' and review.get('source') != REPLACEMENT_REVIEW_SOURCE)
                   or request.form.get('version') != review.get('version')):
                 flash('Откройте актуальную сверку и проверьте данные перед отправкой.')
             else:
                 sheet = swap_sheet()
                 bikes = review['checked']
-                target, already = existing_reviewed_swap(sheet, task, bikes)
+                export_task = replacement_export_task(task, review)
+                target, already = existing_reviewed_swap(sheet, export_task, bikes)
                 if not already:
                     inventory = replacement_inventory(force=True)
-                    checked, issues, suggestions = check_replacement_bikes(inventory, bikes)
-                    if issues:
-                        review.update(state='issues', issues=issues, checked=[], suggestions=suggestions,
-                                      comparison=[frame_comparison(bike.get('serial'), found.get('serial'))
-                                                  for bike, found in zip(bikes, suggestions)])
-                        db.save_replacement_review(uid, review)
-                        flash('Рабочий реестр изменился. Проверьте замену ещё раз.')
+                    current = checked_replacement(task, review, review.get('bikes') or bikes, review.get('notes', ''),
+                                                  inventory, replacement_darks_number(task, review))
+                    if current['issues']:
+                        db.save_replacement_review(uid, current)
+                        flash('В рабочей базе найдены расхождения. Проверьте замену ещё раз.')
                         return redirect(back, code=303)
                     # Preserve the approved payload if the network fails after Google writes the row.
-                    review.update(state='sending', checked=checked)
+                    review = {**current, 'state': 'sending'}
                     db.save_replacement_review(uid, review)
-                    target = append_bike_swap(sheet, task, checked, target, review.get('notes', ''))
-                    if not verified_swap_sheet_row(sheet, task, checked, target):
+                    export_task = replacement_export_task(task, review)
+                    target = append_bike_swap(sheet, export_task, review['checked'], target, review.get('notes', ''))
+                    if not verified_swap_sheet_row(sheet, export_task, review['checked'], target):
                         raise RuntimeError('Google пока не подтвердил записанную строку')
                 review.update(state='sent', row=target, sent_by=session.get('master_login'),
                               sent_at=get_msk_now().isoformat())

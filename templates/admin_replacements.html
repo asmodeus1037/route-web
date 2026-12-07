@@ -63,7 +63,10 @@
         {% set bikes = review.bikes or [data.old_data, data.new_data] %}
         <section class="management-card review-card">
             <h2>{{ data.kind or 'Эвакуация' }} · {{ task.uid }}</h2>
-            <p>{{ data.date or '—' }} · {{ data.master }} · ДС {{ data.darks_number }} {{ data.address }}</p>
+            <p>{{ data.date or '—' }} · {{ data.master }} · ДС {{ review.darks_number or data.darks_number }} {{ review.address or data.address }}</p>
+            {% if review.darks_number and review.darks_number != data.darks_number|string %}
+                <p><small>В исходном отчёте ДС {{ data.darks_number }} {{ data.address }}</small></p>
+            {% endif %}
             {% if data.reason %}<p>{{ data.reason }}</p>{% endif %}
             {% if data.evacuation_delivery %}
                 <p>Журнал Транзита: {{ 'отправлено' if 'report' in task.get('delivery_steps', []) else 'сервер отправляет автоматически' }}.</p>
@@ -71,8 +74,12 @@
             {% if review.issues %}
                 <ul class="ui-notice review-error">{% for issue in review.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
             {% endif %}
+            {% if review.state == 'recheck' %}
+                <p class="ui-notice ui-notice--warning">Повторите сверку. Теперь источник проверки — лист «База данных вело».</p>
+            {% endif %}
             {% if record.sent %}
                 <p class="ui-notice">Отправлено в Google · строка {{ review.row }} · {{ review.sent_by }}</p>
+                {% if not review.source %}<p class="ui-notice ui-notice--warning">Эту строку проверили по листу «Общее». Перед применением сверьте её с рабочей базой велосипедов.</p>{% endif %}
                 <a class="btn btn-view" href="{{ sheet_url }}&amp;range=A{{ review.row }}">Открыть строку в «Замены вело»</a>
                 <dl>
                     <dt>Забрали</dt><dd>{{ review.checked[0].serial }} / {{ review.checked[0].gos }} / {{ review.checked[0].iot }}</dd>
@@ -84,6 +91,16 @@
                 <form class="management-form review-form" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="check">
+                    <fieldset>
+                        <legend>Даркстор замены</legend>
+                        <label>Номер ДС <input name="darks_number" value="{{ review.darks_number or data.darks_number or '' }}" inputmode="numeric" maxlength="20"></label>
+                        {% set registered_dark = review.suggestions[0].dark if review.suggestions else '' %}
+                        {% set selected_dark = review.darks_number or data.darks_number|string %}
+                        {% if registered_dark and registered_dark.isdigit() and registered_dark != selected_dark %}
+                            <p>Забранный велосипед числится на ДС <strong>{{ registered_dark }}</strong> · {{ review.suggestions[0].address }}</p>
+                            <button type="button" data-dark-suggestion="{{ registered_dark }}">Подставить номер ДС</button>
+                        {% endif %}
+                    </fieldset>
                     <div class="review-row">
                         {% for prefix, label, bike in [('old', 'Забрали', bikes[0]), ('new', 'Отдали', bikes[1])] %}
                         {% set original = record.original.data[prefix ~ '_data'] %}
@@ -92,14 +109,17 @@
                         <fieldset>
                             <legend>{{ label }}</legend>
                             <p><small>Мастер указал: {{ original.serial or '—' }} / {{ original.gos or '—' }} / {{ original.iot or '—' }}</small></p>
+                            {% if found %}<p><small>Место в рабочей базе {{ found.dark or 'не указано' }}{% if found.address %} · {{ found.address }}{% endif %}</small></p>{% endif %}
                             {% if review.issues and different_frame %}
                                 <div class="frame-suggestion">
-                                    <span>Рама из реестра по IoT {{ found.iot }}</span>
+                                    <span>Рама из рабочей базы по IoT {{ found.iot }}</span>
                                     <strong>{{ found.serial }}</strong>
                                     {% if review.comparison %}<small>{{ review.comparison[loop.index0] }}</small>{% endif %}
                                     <small>Госномер в реестре {{ found.gos or 'не указан' }}</small>
-                                    <button type="button" data-frame-suggestion="{{ found.serial }}">Подставить раму</button>
-                                    <small data-frame-status role="status"></small>
+                                    {% if found.unique_frame %}
+                                        <button type="button" data-frame-suggestion="{{ found.serial }}">Подставить раму</button>
+                                        <small data-frame-status role="status"></small>
+                                    {% endif %}
                                 </div>
                             {% elif review.issues and found %}
                                 <p><small>По IoT {{ found.iot }} в реестре указан госномер {{ found.gos or '—' }}.</small></p>
@@ -146,10 +166,10 @@
                 {% set bikes = record.review.bikes or [data.old_data, data.new_data] %}
                 <tr{% if record.review.state == 'issues' %} class="review-problem-row"{% endif %}>
                     <td><a href="{{ url_for('admin_replacements', uid=task.uid) }}">{{ task.uid }}</a><br>{{ data.kind or 'Эвакуация' }} · {{ data.date }}</td>
-                    <td>{{ data.master }}</td><td>{{ data.darks_number }} {{ data.address }}</td>
+                    <td>{{ data.master }}</td><td>{{ record.review.darks_number or data.darks_number }} {{ record.review.address or data.address }}</td>
                     {% for bike in bikes %}<td>{{ bike.gos or '—' }}<br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
                     <td>
-                        {{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}
+                        {{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'recheck': 'Повторить сверку', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}
                         {% if record.review.state == 'issues' and record.review.issues %}<br><small>{{ record.review.issues[0] }}</small>{% endif %}
                     </td>
                 </tr>
@@ -166,6 +186,11 @@
             var group = button.closest('fieldset');
             group.querySelector('[data-frame-input]').value = button.dataset.frameSuggestion;
             group.querySelector('[data-frame-status]').textContent = 'Рама подставлена. Нажмите «Проверить по реестру».';
+        });
+    });
+    document.querySelectorAll('[data-dark-suggestion]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            button.form.elements.darks_number.value = button.dataset.darkSuggestion;
         });
     });
 </script>

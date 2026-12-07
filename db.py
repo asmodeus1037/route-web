@@ -705,14 +705,15 @@ def save_replacement_checks(checks):
         """, [(uid, Json(review)) for uid, review in checks], template='(%s, %s::jsonb)')
 
 
-def replacement_waiting_count():
+def replacement_waiting_count(review_source):
     with closing(psycopg2.connect(_database_url(), connect_timeout=2)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '1s'")
         cur.execute("""
             SELECT count(*) FROM evacuation_journal
             WHERE review IS NOT NULL AND registry_sent_at IS NULL
-              AND COALESCE(review->>'state', '') NOT IN ('checked', 'sending')
-        """)
+              AND (COALESCE(review->>'state', '') NOT IN ('checked', 'sending')
+                   OR (review->>'state'='checked' AND review->>'source' IS DISTINCT FROM %s))
+        """, (review_source,))
         return cur.fetchone()[0]
 
 
