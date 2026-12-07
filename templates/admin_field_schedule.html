@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>График выездной команды</title>
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
+    <style>
+        .schedule-scroll { overflow-x: auto; }
+        .schedule { border-collapse: separate; border-spacing: 3px; white-space: nowrap; width: 100%; }
+        .schedule th, .schedule td { padding: 8px; text-align: center; border-radius: 6px; }
+        .schedule th:first-child { position: sticky; left: 0; background: #fff; text-align: left; }
+        .schedule [aria-current="date"] { outline: 2px solid #1d4ed8; }
+        .report { background: #dcfce7; color: #14532d; }
+        .missing { background: #fee2e2; color: #991b1b; }
+        .planned,.today { background: #e0edff; color: #1e3a8a; }
+        .off { background: #f1f5f9; color: #475569; }
+        .shift-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 8px; }
+        .shift-summary > div { border-radius: 10px; padding: 12px; }
+    </style>
+</head>
+<body class="ui ui-management management-body">
+<main class="management-page">
+    <a href="{{ url_for('admin_stats') }}">← Статистика</a>
+    <h1>График выездной команды</h1>
+    <section class="management-card">
+        <form class="management-form" method="get">
+            <label>Дата <input type="date" name="day" value="{{ selected.isoformat() }}"></label>
+            <button type="submit">Показать</button>
+            <a href="?day={{ today.isoformat() }}">Сегодня</a>
+        </form>
+        <p><a href="?day={{ previous.isoformat() }}">← Предыдущий месяц</a> · {{ title }} · <a href="?day={{ following.isoformat() }}">Следующий месяц →</a></p>
+        {% if warning %}<p role="status">{{ warning }}</p>{% endif %}
+        {% if people %}
+        <h2>{{ selected.strftime('%d.%m.%Y') }}</h2>
+        {% set labels = {'report':'Отчёт сдан', 'missing':'Отчёта нет', 'today':'Сегодня · отчёта пока нет', 'planned':'Смена по графику', 'off':'Нет смены'} %}
+        <div class="shift-summary">
+        {% for person in people %}
+            {% set day = person.days[selected.day-1] %}
+            <div class="{{ 'off' if warning and day.state == 'missing' else day.state }}">
+                <strong>{{ person.name }}</strong><br>
+                {{ 'Отчёт не подтверждён' if warning and day.state == 'missing' else labels[day.state] }}
+                {% if day.report and day.report.start and day.report.end %}<br>{{ day.report.start }} – {{ day.report.end }}{% endif %}
+                {% if day.mark and not day.working %}<br>По графику {{ day.mark }}{% endif %}
+            </div>
+        {% endfor %}
+        </div>
+        <h2>Календарь смен</h2>
+        <p>✓ Отчёт сдан · ! Отчёта нет · ? Статус неизвестен · 1 Смена · В Выходной</p>
+        <div class="schedule-scroll">
+        <table class="schedule">
+            <thead><tr><th>Мастер</th>{% for day in dates %}<th><a href="?day={{ day.isoformat() }}"{% if day == selected %} aria-current="date"{% endif %}>{{ day.day }}</a></th>{% endfor %}</tr></thead>
+            <tbody>{% for person in people %}<tr><th scope="row">{{ person.name }}</th>
+                {% for day in person.days %}
+                <td class="{{ 'off' if warning and day.state == 'missing' else day.state }}"{% if day.day == selected %} aria-current="date"{% endif %}
+                    title="{{ 'Отчёт не подтверждён' if warning and day.state == 'missing' else labels[day.state] }}">
+                    {{ '✓' if day.report else ('?' if warning else '!') if day.state == 'missing' else day.mark or '—' }}
+                </td>{% endfor %}
+            </tr>{% endfor %}</tbody>
+        </table>
+        </div>
+        {% endif %}
+    </section>
+</main>
+</body>
+</html>

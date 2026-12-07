@@ -44,20 +44,20 @@
             <button type="button" class="on" onclick="showStats('masters', this)">Мастера</button>
             <button type="button" onclick="showStats('expenses', this)">Доп. расходы</button>
             <a href="{{ url_for('admin_parts_usage') }}">Расход запчастей</a>
+            <a href="{{ url_for('admin_field_schedule') }}">График и отчёты</a>
         </div>
         <div id="masters">
             <div class="kpis">
                 <div class="kpi"><strong>{{ people|sum(attribute='repairs') }}</strong>Ремонтов</div>
                 <div class="kpi"><strong>{{ people|sum(attribute='replace') }}</strong>Замен велосипедов</div>
                 <div class="kpi"><strong>{{ people|sum(attribute='evac') }}</strong>Отметок об эвакуации</div>
-                <div class="kpi"><strong>{{ overall ~ ' ч' if overall is not none else '—' }}</strong>Медиана закрытия ремонта</div>
+                <div class="kpi"><strong>{{ team_closing.average ~ ' ч' if team_closing.average is not none else '—' }}</strong>Среднее по всем мастерам и заявкам за месяц<br><small>{{ team_closing.samples }} из {{ team_closing.closed }} закрытий с датами</small></div>
             </div>
             <div class="ui-table-scroll"><table class="stats-table">
-                <tr><th>Мастер</th><th>Среднее время обработки в этом месяце</th><th>Ремонты</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>Заменено АКБ</th><th>Заменено З.У.</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
+                <tr><th>Мастер</th><th>Ремонты</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>Заменено АКБ</th><th>Заменено З.У.</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
                 {% for person in people %}
                 <tr>
                     <td><strong>{{ person.name }}</strong></td>
-                    <td>{% if person.month_average is not none %}<strong>{{ person.month_average }} ч</strong><br><small>{{ person.month_duration_count }} из {{ person.month_record_count }} с датами{% if person.month_over_limit %} · свыше 40 ч{% endif %}</small>{% else %}—{% endif %}</td>
                     <td>{{ person.repairs }}</td>
                     <td>{{ person.replace }}</td>
                     <td>{{ person.evac }}</td>
@@ -70,7 +70,7 @@
                 </tr>
                 {% endfor %}
             </table></div>
-            <p class="stat-help">Среднее для премии считается с {{ month_start.strftime('%d.%m') }} по текущий день, независимо от фильтра. Учитываются закрытые заявки с известными датами создания и закрытия. Порог — 40 часов.</p>
+            <p class="stat-help">Среднее для премии считается с {{ team_closing.month_start.strftime('%d.%m') }} по {{ team_closing.month_end.strftime('%d.%m') }}, независимо от фильтра. Каждая закрытая заявка с известными датами имеет одинаковый вес. Порог — 40 часов.</p>
         </div>
         <div id="expenses" style="display:none;">
             <div class="ui-table-scroll"><table>

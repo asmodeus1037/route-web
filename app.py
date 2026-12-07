@@ -21,7 +21,8 @@ import secrets
 from functools import wraps
 from werkzeug.security import check_password_hash
 from parts_usage import part_usage
-from field_stats import event_kind, performance, report_time
+from field_stats import event_kind, performance, report_time, team_closing_average
+from field_schedule import field_calendar, schedule_month_title
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
@@ -1166,6 +1167,7 @@ def bike_lookup():
                 'serial': row[0].strip() if row else '',
                 'gos': (row[1] if len(row) > 1 else '').strip(),
                 'iot': (row[2] if len(row) > 2 else '').strip(),
+                'bike_type': (row[5] if len(row) > 5 else '').strip(),
             }
         _bike_lookup_cache['by_dark_gos'] = mapping
         _bike_lookup_cache['ts'] = now_ts
@@ -1184,6 +1186,7 @@ def fill_old_bike(tickets):
         ticket['old_serial'] = bike['serial']
         ticket['old_gos'] = bike['gos']
         ticket['old_iot'] = bike['iot']
+        ticket['old_bike_type'] = bike.get('bike_type') or ''
 
 def ticket_label(ticket):
     gos = ((ticket or {}).get('gos') or '').strip()
@@ -2694,7 +2697,8 @@ def stats_bundle(start, end):
         if start <= day <= end:
             reports.append(row)
     return {'people': people, 'overall_hours': overall, 'reports': reports,
-            'ratings': list(reversed(list(rating_rows.values()))), 'archive': archive}
+            'ratings': list(reversed(list(rating_rows.values()))), 'archive': archive,
+            'team_closing': team_closing_average(events, today)}
 
 
 def append_shift_sheet(item):
@@ -7118,7 +7122,7 @@ def admin_stats():
         expenses=expenses[:80],
         ratings=bundle['ratings'][:40],
         archive=bundle['archive'],
-        month_start=get_msk_now().date().replace(day=1),
+        team_closing=bundle['team_closing'],
         now=get_msk_now().strftime('%d.%m.%Y %H:%M'),
         start=start.isoformat(),
         end=end.isoformat(),
@@ -7137,6 +7141,42 @@ def stats_period(args):
 
     end = day('end', today)
     return sorted((day('start', end - timedelta(days=days - 1)), end))
+
+@app.get('/admin/field-schedule')
+@login_required
+def admin_field_schedule():
+    if session.get('role') != 'admin':
+        abort(403)
+    today = get_msk_now().date()
+    try:
+        selected = datetime.strptime(request.args.get('day', ''), '%Y-%m-%d').date()
+    except ValueError:
+        selected = today
+    month = selected.replace(day=1)
+    previous = (month - timedelta(days=1)).replace(day=1)
+    following = (month + timedelta(days=32)).replace(day=1)
+    title = schedule_month_title(month)
+    warning = ''
+    report_rows = []
+    try:
+        report_rows = get_sheet_client().worksheet('Ежедневный отчет').get('A:D')[1:]
+    except Exception as exc:
+        logger.warning('Архив отчётов смен: %s', type(exc).__name__)
+        warning = 'Архив отчётов недоступен. Если отчёта нет на сервере, его статус неизвестен.'
+    try:
+        book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
+        schedule = book.worksheet(title).get('A1:AJ80')
+        dates, people = field_calendar(schedule, [(_sheet_cell(row, i) for i in range(4)) for row in report_rows],
+                                       shift_report_items(), month, today)
+        if not people:
+            warning = 'В листе не найдены мастера выездной команды.'
+    except Exception as exc:
+        logger.warning('Расписание выездной команды: %s', type(exc).__name__)
+        warning = f'Не удалось открыть расписание «{title}». Проверьте, что лист существует и доступен.'
+        dates, people = [], []
+    return render_template('admin_field_schedule.html', title=title, selected=selected, today=today,
+                           previous=previous, following=following, dates=dates, people=people, warning=warning)
+
 
 @app.route('/admin/stats/parts')
 @login_required
@@ -7191,7 +7231,7 @@ def master_stats(name):
     if person is None:
         person = performance([], [name], start, end, get_msk_now().date(), {}, {})[0][0]
     return render_template('master_stats.html', name=name, person=person, overall=bundle['overall_hours'],
-                           start=start, end=end, archive=bundle['archive'], month_start=get_msk_now().date().replace(day=1))
+                           start=start, end=end, archive=bundle['archive'], team_closing=bundle['team_closing'])
 
 @app.route('/master/<name>/report')
 @login_required
@@ -7440,6 +7480,7 @@ def master_darks(name, darks_number):
                           address=address,
                           contact=contact,
                           tickets=filtered,
+                          power_counts={t['uid']: ticket_piece_count(t) for t in filtered if is_power_ticket(t)},
                           priority='high' if load_priorities().get(str(darks_number)) == 'high' else 'normal',
                           now=get_msk_now().strftime('%H:%M:%S'))
 
@@ -7472,26 +7513,22 @@ def master_text_plan(name):
                           now=get_msk_now().strftime('%H:%M:%S'))
 
 def ticket_piece_count(ticket):
-    text = ' '.join([
-        str((ticket or {}).get('plan_qty') or ''),
-        str((ticket or {}).get('desc') or ''),
-        str((ticket or {}).get('note') or ''),
-    ])
-    match = re.search(r'количество:\s*(\d+)', text, re.I)
-    if not match:
-        match = re.search(r'(\d+)\s*шт', text, re.I)
-    if not match:
-        match = re.search(r'(\d+)\s*акб', text, re.I)
-    if not match and str((ticket or {}).get('plan_qty') or '').strip().isdigit():
-        return max(1, int(ticket['plan_qty']))
-    if match:
-        return max(1, int(match.group(1)))
+    planned = str((ticket or {}).get('plan_qty') or '').strip()
+    if re.fullmatch(r'[0-9]{1,6}', planned) and int(planned) > 0:
+        return int(planned)
+    desc = str((ticket or {}).get('desc') or '')
+    explicit = re.findall(r'количество\s*:\s*([0-9]{1,6})\b', desc, re.I)
+    if explicit and int(explicit[-1]) > 0:
+        return int(explicit[-1])
+    match = re.search(r'(?<!\d)([0-9]{1,6})\s*(?:шт\b|акб\b|зарядн\w*\s+устройств\w*)', desc, re.I)
+    if match and int(match.group(1)) > 0:
+        return int(match.group(1))
     return 1
 
 def plan_power_count(tickets, kind):
     total = 0
     for ticket in tickets or []:
-        if ticket.get('status') == 'done':
+        if not is_active_status(ticket.get('status')):
             continue
         if ticket.get('type') == kind:
             total += ticket_piece_count(ticket)

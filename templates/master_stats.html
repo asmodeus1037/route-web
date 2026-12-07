@@ -25,10 +25,10 @@
     {% if archive != 'current' %}<p>Архив Google временно недоступен. За старые даты данные могут быть неполными.</p>{% endif %}
     <div class="stat-grid">
         <div class="stat-card stat-full">
-            <strong>Среднее время обработки заявок в этом месяце</strong>
-            <b>{{ person.month_average ~ ' ч' if person.month_average is not none else '—' }}</b>
-            <span>С {{ month_start.strftime('%d.%m') }}. От создания до закрытия, {{ person.month_duration_count }} из {{ person.month_record_count }} заявок с датами.</span>
-            <p class="{{ 'stat-over' if person.month_over_limit else '' }}">Порог для премии — 40 часов. {% if person.month_over_limit %}При текущем среднем премия не начисляется.{% endif %}</p>
+            <strong>Среднее время закрытия всех заявок команды в этом месяце</strong>
+            <b>{{ team_closing.average ~ ' ч' if team_closing.average is not none else '—' }}</b>
+            <span>{{ team_closing.month_start.strftime('%d.%m') }} – {{ team_closing.month_end.strftime('%d.%m') }}. От создания до закрытия, {{ team_closing.samples }} из {{ team_closing.closed }} заявок с датами.</span>
+            <p class="{{ 'stat-over' if team_closing.over_limit else '' }}">Порог для премии — 40 часов. {% if team_closing.over_limit %}При текущем среднем премия не начисляется.{% endif %}</p>
         </div>
         <div class="stat-card"><span>Выполнено ремонтов</span><b>{{ person.repairs }}</b></div>
         <div class="stat-card"><span>Сейчас в маршруте</span><b>{{ person.open }}</b></div>

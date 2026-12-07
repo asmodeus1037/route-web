@@ -14,6 +14,11 @@ def event_kind(code, status='', detail='', equipment='', plate=''):
         return 'refusal'
     if code == 'transit_bulk_close':
         return 'other_closed'
+    if code in ('done', 'replace_yes') or 'выполн' in status:
+        if 'заряд' in equipment:
+            return 'charger'
+        if 'аккумулятор' in equipment or 'акб' in equipment:
+            return 'battery'
     if code in ('replace_yes', 'transit_replace', 'evacuation_and_replace') or 'замен' in status:
         return 'replacement'
     if code == 'fail' or any(mark in status for mark in ('не было', 'отсутств', 'обработан')):
@@ -23,10 +28,6 @@ def event_kind(code, status='', detail='', equipment='', plate=''):
     if code in ('redo', 'taken_no_replace', 'replace_no') or any(mark in status for mark in ('доделать', 'не сделан', 'без замены', 'не дал')):
         return 'followup'
     if code == 'done' or 'выполн' in status:
-        if 'заряд' in equipment:
-            return 'charger'
-        if 'аккумулятор' in equipment or 'акб' in equipment:
-            return 'battery'
         if 'заменен' in detail:
             return 'other_closed'
         return 'repair' if plate or 'вело' in equipment else 'other_closed'
@@ -35,7 +36,7 @@ def event_kind(code, status='', detail='', equipment='', plate=''):
 
 def report_time(value):
     for pattern in ('%Y-%m-%d %H:%M:%S', '%d.%m.%Y %H:%M:%S', '%d.%m.%Y %H:%M',
-                    '%Y-%m-%d %H:%M', '%d.%m.%Y'):
+                    '%Y-%m-%d %H:%M', '%d.%m.%Y', '%Y-%m-%d'):
         try:
             return datetime.strptime(str(value or '').strip(), pattern)
         except ValueError:
@@ -67,10 +68,6 @@ def performance(events, names, start, end, today, active, ratings):
         events = by_name[name]
         period = [row for row in events if start <= row['at'].date() <= end]
         counts = {kind: sum(row['kind'] == kind for row in period) for kind in KINDS}
-        current_month = [row for row in events
-                         if today.replace(day=1) <= row['at'].date() <= today and row['kind'] in TERMINAL]
-        month_times = [row['hours'] for row in current_month if row.get('hours') is not None]
-        month_average = fmean(month_times) if month_times else None
         times = sorted(row['hours'] for row in period if row['kind'] == 'repair' and row.get('hours') is not None)
         all_times.extend(times)
         scores = ratings.get(name, [])
@@ -85,9 +82,6 @@ def performance(events, names, start, end, today, active, ratings):
             'charger': sum(row.get('quantity', 1) for row in period if row['kind'] == 'charger'),
             'followup': counts['followup'], 'refusal': counts['refusal'],
             'other': counts['other_closed'], 'repair_days': sorted(daily.items(), reverse=True),
-            'month_average': round(month_average, 2) if month_average is not None else None,
-            'month_over_limit': month_average is not None and month_average > 40,
-            'month_record_count': len(current_month), 'month_duration_count': len(month_times),
             'median_hours': round(median(times), 1) if times else None, 'duration_count': len(times),
             'rating': round(sum(scores) / len(scores), 1) if scores else None, 'rating_count': len(scores),
             'week': sum(row['kind'] == 'repair' and 0 <= (today - row['at'].date()).days < 7 for row in events),
@@ -95,3 +89,15 @@ def performance(events, names, start, end, today, active, ratings):
         })
     people.sort(key=lambda item: (-item['repairs'], -item['replace'], item['name']))
     return people, round(median(all_times), 1) if all_times else None
+
+
+def team_closing_average(events, today):
+    month = today.replace(day=1)
+    closed = [row for row in normalized_events(events)
+              if row['kind'] in TERMINAL and month <= row['at'].date() <= today]
+    samples = [row['hours'] for row in closed if row.get('hours') is not None]
+    average = fmean(samples) if samples else None
+    return {'month_start': month, 'month_end': today,
+            'average': round(average, 2) if average is not None else None,
+            'over_limit': average is not None and average > 40,
+            'samples': len(samples), 'closed': len(closed)}
