@@ -53,25 +53,24 @@
                 <div class="kpi"><strong>{{ overall ~ ' ч' if overall is not none else '—' }}</strong>Медиана закрытия ремонта</div>
             </div>
             <div class="ui-table-scroll"><table class="stats-table">
-                <tr><th>Мастер</th><th>Ремонты</th><th>Дни с отметками</th><th>Ремонтов за такой день</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>АКБ / зарядки</th><th>Медиана, ч</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
+                <tr><th>Мастер</th><th>Среднее время обработки в этом месяце</th><th>Ремонты</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>Заменено АКБ</th><th>Заменено З.У.</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
                 {% for person in people %}
                 <tr>
                     <td><strong>{{ person.name }}</strong></td>
+                    <td>{% if person.month_average is not none %}<strong>{{ person.month_average }} ч</strong><br><small>{{ person.month_duration_count }} из {{ person.month_record_count }} с датами{% if person.month_over_limit %} · свыше 40 ч{% endif %}</small>{% else %}—{% endif %}</td>
                     <td>{{ person.repairs }}</td>
-                    <td>{{ person.days }}</td>
-                    <td>{{ person.rate if person.rate is not none else '—' }}</td>
                     <td>{{ person.replace }}</td>
                     <td>{{ person.evac }}</td>
                     <td>{{ person.missing }}</td>
-                    <td>{{ person.power }}</td>
-                    <td>{% if person.median_hours is not none %}{{ person.median_hours }}<br><small>{{ person.duration_count }} с датами</small>{% else %}—{% endif %}</td>
+                    <td>{{ person.battery }}</td>
+                    <td>{{ person.charger }}</td>
                     <td>{% if person.rating is not none %}{{ person.rating }}<br><small>{{ person.rating_count }} оценок</small>{% else %}—{% endif %}</td>
                     <td>{{ person.open }}</td>
                     <td><details><summary>{{ person.followup + person.refusal + person.other }}</summary>Доделать {{ person.followup }}<br>Отказы {{ person.refusal }}<br>Прочие закрытия {{ person.other }}</details></td>
                 </tr>
                 {% endfor %}
             </table></div>
-            <p class="stat-help">Ремонт учитывается по номеру заявки. Дни с отметками включают дни, когда мастер оставил хотя бы один результат. Время закрытия считается от создания заявки до отметки о ремонте, включая ожидание и дорогу. Медиана — время, за которое закрыли половину ремонтов с известными датами.</p>
+            <p class="stat-help">Среднее для премии считается с {{ month_start.strftime('%d.%m') }} по текущий день, независимо от фильтра. Учитываются закрытые заявки с известными датами создания и закрытия. Порог — 40 часов.</p>
         </div>
         <div id="expenses" style="display:none;">
             <div class="ui-table-scroll"><table>

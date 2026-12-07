@@ -53,6 +53,7 @@
                         <fieldset>
                             <legend>{{ label }}</legend>
                             {% if suggestion %}<p>По IoT {{ bike.get('iot') }} в учёте найдена рама {{ suggestion }}. В заявке была {{ bike.get('serial') }}. Сверьте номер перед отправкой.</p>{% endif %}
+                            {% if row.frame_comparison and row.frame_comparison[loop.index0] %}<p>{{ row.frame_comparison[loop.index0] }}</p>{% endif %}
                             <label>Рама <input name="{{ prefix }}_serial" value="{{ suggestion or bike.get('serial', '') }}" maxlength="80" required></label>
                             <label>Госномер <input name="{{ prefix }}_gos" value="{{ bike.get('gos', '') }}" maxlength="80" required></label>
                             <label>IoT <input name="{{ prefix }}_iot" value="{{ bike.get('iot', '') }}" maxlength="80" required></label>

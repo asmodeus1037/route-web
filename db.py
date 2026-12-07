@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from urllib.parse import quote_plus
 
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 try:
     import psycopg2
-    from psycopg2.extras import execute_values
+    from psycopg2.extras import Json, execute_values
 except ImportError:
     psycopg2 = None
     execute_values = None
@@ -433,6 +434,12 @@ def _connect():
 def _ensure_schema(conn):
     with conn.cursor() as cur:
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS evacuation_journal (
+                uid TEXT PRIMARY KEY, original JSONB NOT NULL, task JSONB NOT NULL,
+                delivered_at TIMESTAMPTZ
+            )
+        """)
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS tickets (
                 uid TEXT PRIMARY KEY,
                 source TEXT,
@@ -611,6 +618,51 @@ def save_shift_report(report):
     finally:
         if conn is not None:
             conn.close()
+
+
+def evacuation_journal_save(task, create=False):
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute('SET LOCAL synchronous_commit = on')
+        cur.execute("SET LOCAL statement_timeout = '8s'")
+        if create:
+            cur.execute("""
+                INSERT INTO evacuation_journal (uid, original, task) VALUES (%s, %s, %s)
+                ON CONFLICT (uid) DO NOTHING
+            """, (task['uid'], Json(task), Json(task)))
+        else:
+            cur.execute('UPDATE evacuation_journal SET task=%s WHERE uid=%s AND delivered_at IS NULL',
+                        (Json(task), task['uid']))
+        cur.execute('SELECT task, delivered_at FROM evacuation_journal WHERE uid=%s', (task['uid'],))
+        row = cur.fetchone()
+        if row is None:
+            raise RuntimeError('Операция отсутствует в журнале замен')
+        cur.execute('SET LOCAL statement_timeout = 0')
+        return row[0] if not row[1] else None
+
+
+def evacuation_journal_pending():
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '8s'")
+        cur.execute("SELECT task FROM evacuation_journal WHERE delivered_at IS NULL ORDER BY task->>'qid'")
+        return [row[0] for row in cur.fetchall()]
+
+
+def evacuation_journal_complete(uids):
+    uids = list(uids)
+    if not uids:
+        return
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute('SET LOCAL synchronous_commit = on')
+        cur.execute("SET LOCAL statement_timeout = '8s'")
+        cur.execute('UPDATE evacuation_journal SET delivered_at=now() WHERE uid=ANY(%s) AND delivered_at IS NULL',
+                    (list(uids),))
+        cur.execute('SET LOCAL statement_timeout = 0')
+
+
+def evacuation_sync_replica():
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM pg_stat_replication WHERE sync_state IN ('sync','quorum'))")
+        return cur.fetchone()[0]
 
 
 def field_work_events(start, end):

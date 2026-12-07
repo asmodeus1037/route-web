@@ -11,7 +11,8 @@
         .stat-card { background: #fff; border-radius: 16px; padding: 14px; }
         .stat-card b { display: block; font-size: 22px; margin-top: 4px; }
         .stat-card span { color: #64748b; font-size: 13px; }
-        .wide { grid-column: 1 / -1; }
+        .stat-full { grid-column: 1 / -1; }
+        .stat-over { color: #991b1b; font-weight: 700; }
         .back { display: inline-block; margin: 8px 0 12px; color: #9f1239; font-weight: 800; text-decoration: none; }
     </style>
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
@@ -23,19 +24,23 @@
     <p>{{ start.strftime('%d.%m.%Y') }} – {{ end.strftime('%d.%m.%Y') }}</p>
     {% if archive != 'current' %}<p>Архив Google временно недоступен. За старые даты данные могут быть неполными.</p>{% endif %}
     <div class="stat-grid">
+        <div class="stat-card stat-full">
+            <strong>Среднее время обработки заявок в этом месяце</strong>
+            <b>{{ person.month_average ~ ' ч' if person.month_average is not none else '—' }}</b>
+            <span>С {{ month_start.strftime('%d.%m') }}. От создания до закрытия, {{ person.month_duration_count }} из {{ person.month_record_count }} заявок с датами.</span>
+            <p class="{{ 'stat-over' if person.month_over_limit else '' }}">Порог для премии — 40 часов. {% if person.month_over_limit %}При текущем среднем премия не начисляется.{% endif %}</p>
+        </div>
         <div class="stat-card"><span>Выполнено ремонтов</span><b>{{ person.repairs }}</b></div>
-        <div class="stat-card"><span>Дней с отметками</span><b>{{ person.days }}</b></div>
-        <div class="stat-card"><span>Ремонтов за день с отметками</span><b>{{ person.rate if person.rate is not none else '—' }}</b></div>
-        <div class="stat-card"><span>Типичное время закрытия ремонта</span><b>{% if person.median_hours is not none %}{{ person.median_hours }} ч{% else %}—{% endif %}</b><span>От создания заявки, {{ person.duration_count }} с датами.</span></div>
         <div class="stat-card"><span>Сейчас в маршруте</span><b>{{ person.open }}</b></div>
         <div class="stat-card"><span>Отметок об эвакуации</span><b>{{ person.evac }}</b></div>
         <div class="stat-card"><span>Вело отсутствовал</span><b>{{ person.missing }}</b></div>
         <div class="stat-card"><span>Заменено велосипедов</span><b>{{ person.replace }}</b></div>
-        <div class="stat-card"><span>Заявки по АКБ и зарядкам</span><b>{{ person.power }}</b></div>
+        <div class="stat-card"><span>Заменено АКБ</span><b>{{ person.battery }}</b></div>
+        <div class="stat-card"><span>Заменено З.У.</span><b>{{ person.charger }}</b></div>
         <div class="stat-card"><span>Оставлено на доделку</span><b>{{ person.followup }}</b></div>
-        <div class="stat-card wide"><span>Оценка кураторов за период</span><b>{{ person.rating if person.rating is not none else '—' }}</b><span>Количество оценок {{ person.rating_count }}.</span></div>
+        <div class="stat-card stat-full"><span>Оценка кураторов за период</span><b>{{ person.rating if person.rating is not none else '—' }}</b><span>Количество оценок {{ person.rating_count }}.</span></div>
         {% if person.repair_days %}
-        <div class="stat-card wide">
+        <div class="stat-card stat-full">
             <details><summary>Ремонты по дням</summary>
                 <ul>{% for day, count in person.repair_days %}<li>{{ day.strftime('%d.%m') }} — {{ count }}</li>{% endfor %}</ul>
             </details>

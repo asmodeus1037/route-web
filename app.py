@@ -2154,6 +2154,12 @@ def add_to_queue(task):
         queue_data = _load_queue()
         uid = task.get('uid')
         task['qid'] = f"{time.time():.6f}-{uid}"
+        if (task.get('data') or {}).get('evacuation_delivery'):
+            task = db.evacuation_journal_save(task, create=True)
+            if task is None:
+                return
+            if any(row.get('qid') == task['qid'] for row in queue_data['tasks']):
+                return
         queue_data['tasks'] = [
             t for t in queue_data.get('tasks', [])
             if t.get('uid') != uid or (t.get('data') or {}).get('evacuation_delivery')
@@ -2163,6 +2169,20 @@ def add_to_queue(task):
     db.mirror_event(task)
     logger.info(f"✅ Задача добавлена в очередь: {uid}")
 
+
+def restore_evacuation_queue(queue_data):
+    pending = {task['uid']: task for task in db.evacuation_journal_pending()}
+    ordinary = []
+    for task in queue_data['tasks']:
+        if not (task.get('data') or {}).get('evacuation_delivery'):
+            ordinary.append(task)
+            continue
+        uid = task['uid']
+        if uid not in pending:
+            saved = db.evacuation_journal_save(task, create=True)
+            if saved:
+                pending[uid] = saved
+    queue_data['tasks'] = ordinary + list(pending.values())
 def remove_ticket_from_master_cache(master_name, uid):
     if not master_name or not uid:
         return
@@ -2581,7 +2601,7 @@ def field_stat_events(start, end, names):
     events = []
     references = {}
 
-    def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created=''):
+    def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created='', quantity=''):
         if not at or not master or clean_name(master) in ('админ', 'бот', 'система'):
             return
         master = aliases.setdefault(stats_master_key(master), master)
@@ -2593,17 +2613,19 @@ def field_stat_events(start, end, names):
             return
         opened = report_time(created)
         hours = (at - opened).total_seconds() / 3600 if opened else None
+        units = str(quantity or ref.get('quantity') or detail or '').strip()
         events.append({'uid': uid, 'master': master, 'at': at, 'kind': kind, 'priority': priority,
+                       'quantity': int(units) if re.fullmatch(r'[1-9]\d{0,3}', units) else 1,
                        'plate': plate, 'darks': darks, 'hours': hours if hours is not None and hours >= 0 else None})
 
     rows, archive = stats_sheet_rows()
     for row in rows[1:]:
-        stamp, master, uid, plate, _, equipment, _, status, detail, comment, darks, created = (
+        stamp, master, uid, plate, _, equipment, quantity, status, detail, comment, darks, created = (
             _sheet_cell(row, index) for index in range(12))
         if uid:
-            references[uid] = {'equipment': equipment, 'plate': plate, 'created': created}
+            references[uid] = {'equipment': equipment, 'plate': plate, 'created': created, 'quantity': quantity}
         add(uid, master, report_time(stamp), 1, status=status, detail=f'{detail} {comment}',
-            equipment=equipment, plate=plate, darks=darks, created=created)
+            equipment=equipment, plate=plate, darks=darks, created=created, quantity=quantity)
 
     work = work_history_items()
     if not work and not rows[1:]:
@@ -3224,17 +3246,25 @@ def update_delivery_task(qid, **updates):
         for task in queue_data['tasks']:
             if task.get('qid') == qid:
                 task.update(updates)
+                if (task.get('data') or {}).get('evacuation_delivery'):
+                    db.evacuation_journal_save(task)
                 _save_queue(queue_data)
                 break
 
 
-def deliver_queued_evacuations(tasks):
+def deliver_queued_evacuations(tasks, journal_ready=True):
     blocked = set()
     attempted = 0
     for task in tasks:
         uid = task.get('uid')
         data = task.get('data') or {}
         if uid in blocked or not data.get('evacuation_delivery'):
+            continue
+        if not journal_ready:
+            blocked.add(uid)
+            continue
+        if task.get('needs_review'):
+            blocked.add(uid)
             continue
         if attempted >= 2 or time.time() < (task.get('delivery_retry_at') or 0):
             blocked.add(uid)
@@ -3244,6 +3274,9 @@ def deliver_queued_evacuations(tasks):
             with data_file_lock('replacement'):
                 mark_swap_done(uid)
                 write_evacuation_to_sheet(task)
+        except ValueError as exc:
+            update_delivery_task(task['qid'], delivery_error=str(exc)[:240], needs_review=True)
+            blocked.add(uid)
         except Exception as exc:
             update_delivery_task(task['qid'], delivery_error=str(exc)[:240],
                                  delivery_retry_at=time.time() + 60)
@@ -3260,6 +3293,12 @@ def flush_queue_locked():
         try:
             with data_file_lock('queue'):
                 queue_data = _load_queue()
+                try:
+                    restore_evacuation_queue(queue_data)
+                    journal_ready = True
+                except Exception as exc:
+                    logger.warning('Журнал замен недоступен: %s', type(exc).__name__)
+                    journal_ready = False
                 tasks = list(queue_data.get('tasks') or [])
                 if not tasks or time.time() < (queue_data.get('retry_at') or 0):
                     return 0
@@ -3269,7 +3308,7 @@ def flush_queue_locked():
                 _save_queue(queue_data)
                 taken = [dict(task) for task in tasks]
                 taken_ids = {task['qid'] for task in taken}
-            blocked = deliver_queued_evacuations(taken)
+            blocked = deliver_queued_evacuations(taken, journal_ready)
             ready = [task for task in taken if task.get('uid') not in blocked]
             skipped = {task['qid'] for task in taken if task.get('uid') in blocked}
             skipped.update(apply_queue_to_sheets(ready))
@@ -3296,6 +3335,9 @@ def flush_queue_locked():
                     append_master_history(data.get('master'), task.get('type'), data)
             if report_tasks or fresh:
                 save_report_ledger(ledger)
+            delivered_evacuations = [task for task in taken if task['qid'] not in skipped
+                                     and (task.get('data') or {}).get('evacuation_delivery')]
+            db.evacuation_journal_complete([task['uid'] for task in delivered_evacuations])
             with data_file_lock('queue'):
                 queue_data = _load_queue()
                 queue_data['tasks'] = [task for task in (queue_data.get('tasks') or []) if task.get('qid') not in taken_ids or task.get('qid') in skipped]
@@ -3305,6 +3347,11 @@ def flush_queue_locked():
                 queue_data.pop('retry_at', None)
                 queue_data.pop('quota_attempts', None)
                 _save_queue(queue_data)
+            for task in delivered_evacuations:
+                data = task['data']
+                threading.Thread(target=notify_evacuation_accepted,
+                                 args=(data['darks_number'], data.get('old_data', {}).get('gos') or task['uid'],
+                                       task['uid'], data['master']), daemon=True).start()
             logger.info(f"✅ Очередь записана и очищена: {len(taken)}, новых строк отчёта: {len(fresh)}")
             return len(fresh)
         except Exception as exc:
@@ -5689,6 +5736,11 @@ def api_db_status():
     if session.get('role') != 'admin':
         return jsonify({'success': False, 'error': 'Только для руководителя'}), 403
     info = db.status()
+    if info.get('connected'):
+        try:
+            info['evacuation_sync_replica'] = db.evacuation_sync_replica()
+        except Exception:
+            info['evacuation_sync_replica'] = None
     info['success'] = True
     return jsonify(info)
 
@@ -6686,14 +6738,19 @@ def admin_history_hide_dispute(uid):
 
 def evacuation_can_correct(task):
     return (task.get('data', {}).get('evacuation_delivery') and not task.get('delivery_steps')
-            and (task.get('delivery_error') or '').startswith(
+            and (task.get('needs_review') or (task.get('delivery_error') or '').startswith(
                 ('В «Общее» нужен один велосипед', 'Забрали: рама', 'Отдали: рама',
                  'Забрали: IoT', 'Отдали: IoT')
-            ))
+            )))
 
 
 def pending_delivery_rows():
     queue_data = _load_queue()
+    try:
+        restore_evacuation_queue(queue_data)
+    except Exception as exc:
+        logger.warning('Журнал замен для админки: %s', type(exc).__name__)
+        queue_data['last_error'] = 'Журнал замен сейчас недоступен. Список может быть неполным.'
     rows = []
     for task in queue_data.get('tasks') or []:
         if task.get('type') == 'status_update':
@@ -6703,7 +6760,7 @@ def pending_delivery_rows():
             'kind': 'Эвакуация' if data.get('evacuation_delivery') else 'Заявка',
             'master': data.get('master') or '',
             'uid': task.get('uid') or '',
-            'what': report_label(task),
+            'what': 'Нужна сверка' if evacuation_can_correct(task) else report_label(task),
             'note': task.get('delivery_error') or data.get('parts') or data.get('reason') or data.get('detail') or '',
             'bikes': [
                 ' / '.join(str(data[key].get(field) or '—') for field in ('serial', 'gos', 'iot'))
@@ -6751,6 +6808,10 @@ def admin_pending():
                     row['suggested_frames'] = [
                         suggested_evacuation_frame(inventory, bike) for bike in row['bike_data']
                     ]
+                    row['frame_comparison'] = [
+                        frame_comparison(bike.get('serial'), frame)
+                        for bike, frame in zip(row['bike_data'], row['suggested_frames'])
+                    ]
         except Exception as exc:
             logger.warning('Подсказки для сверки эвакуации: %s', type(exc).__name__)
     if not error and last_error and rows:
@@ -6781,13 +6842,15 @@ def correct_pending_evacuation():
         flash('Проверьте номер рамы, госномер и IoT.')
         return redirect(back)
     try:
-        verified_evacuation_rows(load_removal_sheet().get('A:J'), bikes['old_data'], bikes['new_data'])
+        old, new = canonical_evacuation_bikes(load_removal_sheet().get('A:J'), bikes['old_data'], bikes['new_data'], confirm=True)
+        bikes = {'old_data': old, 'new_data': new}
         with data_file_lock('queue-flush', blocking=False) as acquired:
             if not acquired:
                 flash('Сервер отправляет очередь. Повторите исправление через несколько секунд.')
                 return redirect(back)
             with data_file_lock('queue'):
                 queue_data = _load_queue()
+                restore_evacuation_queue(queue_data)
                 task = next((item for item in queue_data['tasks'] if item.get('qid') == qid), None)
                 data = (task or {}).get('data') or {}
                 if not task or not evacuation_can_correct(task):
@@ -6800,8 +6863,9 @@ def correct_pending_evacuation():
                     journal.write(json.dumps(record, ensure_ascii=False) + '\n')
                     journal.flush()
                     os.fsync(journal.fileno())
-                data.update(bikes, confirmed_identity=True)
-                task.update(delivery_error='', delivery_retry_at=0)
+                data.update(bikes, confirmed_identity=True, review=record)
+                task.update(delivery_error='', delivery_retry_at=0, needs_review=False)
+                db.evacuation_journal_save(task)
                 _save_queue(queue_data)
         try:
             flush_queue()
@@ -7053,6 +7117,7 @@ def admin_stats():
         expenses=expenses[:80],
         ratings=bundle['ratings'][:40],
         archive=bundle['archive'],
+        month_start=get_msk_now().date().replace(day=1),
         now=get_msk_now().strftime('%d.%m.%Y %H:%M'),
         start=start.isoformat(),
         end=end.isoformat(),
@@ -7125,7 +7190,7 @@ def master_stats(name):
     if person is None:
         person = performance([], [name], start, end, get_msk_now().date(), {}, {})[0][0]
     return render_template('master_stats.html', name=name, person=person, overall=bundle['overall_hours'],
-                           start=start, end=end, archive=bundle['archive'])
+                           start=start, end=end, archive=bundle['archive'], month_start=get_msk_now().date().replace(day=1))
 
 @app.route('/master/<name>/report')
 @login_required
@@ -8597,7 +8662,8 @@ def append_bike_swap(address, darks_number, old_data, new_data, master='', uid='
             {'range': f'R{target}:T{target}', 'values': [[master or '', uid or '', kind]]},
         ], value_input_option='RAW')
     try:
-        known = frame_numbers()
+        known = frame_numbers() if not require_delivery else {str(bike.get('serial', '')).strip()
+                                                             for bike in (old_data, new_data)}
         taken_key = re.sub(r'\s+', '', str((old_data or {}).get('serial') or ''))
         given_key = re.sub(r'\s+', '', str((new_data or {}).get('serial') or ''))
         taken_cell = (old_data or {}).get('serial', '') if taken_key and taken_key in known else 'Не найден в базе'
@@ -8749,9 +8815,10 @@ def evacuation_identity_matches(rows, bike):
     serial = re.sub(r'\s+', '', bike.get('serial', '')).upper()
     iot = ensure_iot_prefix(normalize_iot(bike.get('iot', '')))
     by_frame = [index for index, row in enumerate(rows[1:], 2)
-                if serial and re.sub(r'\s+', '', _sheet_cell(row, serial_col)).upper() == serial]
+                if serial.strip('0') and re.sub(r'\s+', '', _sheet_cell(row, serial_col)).upper() == serial]
     by_module = [index for index, row in enumerate(rows[1:], 2)
-                 if iot and ensure_iot_prefix(normalize_iot(_sheet_cell(row, iot_col))) == iot]
+                 if iot.removeprefix('25-').strip('0')
+                 and ensure_iot_prefix(normalize_iot(_sheet_cell(row, iot_col))) == iot]
     return serial_col, by_frame, by_module
 
 
@@ -8779,6 +8846,44 @@ def verified_evacuation_rows(rows, old_data, new_data):
     if matched[0] == matched[1]:
         raise ValueError('Для замены нужны две разные рамы.')
     return matched
+
+
+def frame_comparison(entered, actual):
+    entered, actual = (re.sub(r'\s+', '', str(value or '')).upper() for value in (entered, actual))
+    if not entered or not actual or not entered.strip('0'):
+        return ''
+    total = max(len(entered), len(actual))
+    different = [str(i + 1) for i in range(total) if entered[i:i + 1] != actual[i:i + 1]]
+    units = 'цифр' if entered.isdigit() and actual.isdigit() else 'символов'
+    return f'Совпало {total - len(different)} из {total} {units}. Отличаются позиции: {", ".join(different)}.'
+
+
+def canonical_evacuation_bikes(rows, old_data, new_data, confirm=False):
+    old_pos, new_pos = verified_evacuation_rows(rows, old_data, new_data)
+    indexes = [sheet_col(rows[0], columns, -1) for columns in
+               (['s/n', 'номер рамы'], ['гос', 'гос номер', 'госномер'], ['iot', 'номер iot'])]
+    if min(indexes) < 0:
+        raise ValueError('В «Общее» не найдены колонки рамы, госномера и IoT.')
+
+    def canonical(position):
+        serial, gos, iot = (_sheet_cell(rows[position - 1], index) for index in indexes)
+        return {'serial': serial, 'gos': gos.upper(), 'iot': ensure_iot_prefix(normalize_iot(iot))}
+
+    old, new = canonical(old_pos), canonical(new_pos)
+    def plate(value):
+        return normalize_gos(value).translate(str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX'))
+
+    if not plate(old['gos']).strip('0'):
+        raise ValueError('Забрали: госномер отсутствует в рабочем учёте.')
+    if not new['gos'] and plate(new_data.get('gos')) == plate(old['gos']):
+        new['gos'] = old['gos']
+    if not plate(new['gos']).strip('0'):
+        raise ValueError('Отдали: госномер отсутствует в учёте. Если перенесли табличку, укажите номер забранного велосипеда.')
+    if not confirm:
+        for label, supplied, actual in (('Забрали', old_data, old), ('Отдали', new_data, new)):
+            if plate(supplied.get('gos')) != plate(actual['gos']):
+                raise ValueError(f'{label}: госномер в учёте {actual["gos"]}, в заявке {supplied.get("gos") or "—"}.')
+    return old, new
 
 
 def export_removal_reason(old_data, reason, date=None, confirmed_replacement=None):
@@ -8875,16 +8980,17 @@ def write_evacuation_to_sheet(task):
     master = data['master']
     darks = data['darks_number']
     address = data['address']
-    old_data = dict(data['old_data'])
-    new_data = dict(data['new_data'])
-    for bike in (old_data, new_data):
-        bike['iot'] = ensure_iot_prefix(bike.get('iot'))
-
     completed = set(task.get('delivery_steps') or [])
-    confirmed = new_data if data.get('confirmed_identity') else None
+    verified = data.get('verified_bikes')
+    if not verified:
+        old_data, new_data = canonical_evacuation_bikes(load_removal_sheet().get('A:J'), data['old_data'], data['new_data'])
+        data['verified_bikes'] = [old_data, new_data]
+        update_delivery_task(task['qid'], data=data)
+    else:
+        old_data, new_data = verified
     steps = (
         ('reason', lambda: export_removal_reason(old_data, data['reason'], date=data['date'],
-                                                confirmed_replacement=confirmed)),
+                                                confirmed_replacement=new_data)),
         ('inventory', lambda: append_bike_swap(address, darks, old_data, new_data, master,
                                               uid, 'Эвакуация', require_delivery=True)),
         ('report', lambda: write_swap_report(uid, master, darks, address, old_data, new_data, 'Эвакуация')),
@@ -8967,9 +9073,6 @@ def master_evacuation_replace():
             remove_ticket_from_master_cache(master_name, uid)
             mark_swap_done(uid)
 
-        threading.Thread(target=notify_evacuation_accepted,
-                         args=(darks_number, old_data.get('gos') or ticket_label(ticket), uid, master_name),
-                         daemon=True).start()
         try:
             remember_operation({
                 'id': uid,
@@ -8992,8 +9095,8 @@ def master_evacuation_replace():
         return jsonify({'success': True, 'message': 'Эвакуация принята в очередь'})
 
     except Exception as e:
-        logger.error(f"Ошибка эвакуации: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        logger.error('Не принята эвакуация %s: %s', uid, type(e).__name__)
+        return jsonify({'success': False, 'error': 'Сервер пока не подтвердил сохранение. Отправка повторится.'}), 503
 
 # ============================================================
 # ФУНКЦИИ ДЛЯ ТРАНЗИТА (ОБЪЕДИНЕНИЕ ЗАЯВОК)

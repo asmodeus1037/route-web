@@ -1,9 +1,9 @@
 from collections import defaultdict
 from datetime import datetime
-from statistics import median
+from statistics import fmean, median
 
 
-TERMINAL = {'repair', 'replacement', 'power', 'refusal', 'other_closed'}
+TERMINAL = {'repair', 'replacement', 'battery', 'charger', 'refusal', 'other_closed'}
 KINDS = TERMINAL | {'evacuation', 'missing', 'followup'}
 
 
@@ -23,8 +23,10 @@ def event_kind(code, status='', detail='', equipment='', plate=''):
     if code in ('redo', 'taken_no_replace', 'replace_no') or any(mark in status for mark in ('доделать', 'не сделан', 'без замены', 'не дал')):
         return 'followup'
     if code == 'done' or 'выполн' in status:
-        if any(mark in equipment for mark in ('аккумулятор', 'заряд', 'акб')):
-            return 'power'
+        if 'заряд' in equipment:
+            return 'charger'
+        if 'аккумулятор' in equipment or 'акб' in equipment:
+            return 'battery'
         if 'заменен' in detail:
             return 'other_closed'
         return 'repair' if plate or 'вело' in equipment else 'other_closed'
@@ -64,8 +66,11 @@ def performance(events, names, start, end, today, active, ratings):
     for name in names:
         events = by_name[name]
         period = [row for row in events if start <= row['at'].date() <= end]
-        days = len({row['at'].date() for row in period})
         counts = {kind: sum(row['kind'] == kind for row in period) for kind in KINDS}
+        current_month = [row for row in events
+                         if today.replace(day=1) <= row['at'].date() <= today and row['kind'] in TERMINAL]
+        month_times = [row['hours'] for row in current_month if row.get('hours') is not None]
+        month_average = fmean(month_times) if month_times else None
         times = sorted(row['hours'] for row in period if row['kind'] == 'repair' and row.get('hours') is not None)
         all_times.extend(times)
         scores = ratings.get(name, [])
@@ -76,9 +81,13 @@ def performance(events, names, start, end, today, active, ratings):
         people.append({
             'name': name, 'open': active.get(name, 0), 'repairs': counts['repair'],
             'replace': counts['replacement'], 'evac': counts['evacuation'], 'missing': counts['missing'],
-            'power': counts['power'], 'followup': counts['followup'], 'refusal': counts['refusal'],
-            'other': counts['other_closed'], 'days': days, 'repair_days': sorted(daily.items(), reverse=True),
-            'rate': round(counts['repair'] / days, 1) if days else None,
+            'battery': sum(row.get('quantity', 1) for row in period if row['kind'] == 'battery'),
+            'charger': sum(row.get('quantity', 1) for row in period if row['kind'] == 'charger'),
+            'followup': counts['followup'], 'refusal': counts['refusal'],
+            'other': counts['other_closed'], 'repair_days': sorted(daily.items(), reverse=True),
+            'month_average': round(month_average, 2) if month_average is not None else None,
+            'month_over_limit': month_average is not None and month_average > 40,
+            'month_record_count': len(current_month), 'month_duration_count': len(month_times),
             'median_hours': round(median(times), 1) if times else None, 'duration_count': len(times),
             'rating': round(sum(scores) / len(scores), 1) if scores else None, 'rating_count': len(scores),
             'week': sum(row['kind'] == 'repair' and 0 <= (today - row['at'].date()).days < 7 for row in events),
