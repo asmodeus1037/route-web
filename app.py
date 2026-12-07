@@ -6864,6 +6864,7 @@ def correct_pending_evacuation():
                     journal.flush()
                     os.fsync(journal.fileno())
                 data.update(bikes, confirmed_identity=True, review=record)
+                data.pop('verified_bikes', None)
                 task.update(delivery_error='', delivery_retry_at=0, needs_review=False)
                 db.evacuation_journal_save(task)
                 _save_queue(queue_data)
