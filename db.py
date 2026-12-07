@@ -692,17 +692,18 @@ def save_replacement_review(uid, review, sent=False):
             raise RuntimeError('Статус сверки уже изменился')
 
 
-def save_replacement_checks(checks):
+def save_replacement_checks(checks, sent=False):
     if not checks:
         return
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute('SET LOCAL synchronous_commit = on')
         cur.execute("SET LOCAL statement_timeout = '8s'")
         execute_values(cur, """
-            UPDATE evacuation_journal AS journal SET review = checks.review
-            FROM (VALUES %s) AS checks(uid, review)
+            UPDATE evacuation_journal AS journal
+            SET review = checks.review, registry_sent_at = CASE WHEN checks.sent THEN now() END
+            FROM (VALUES %s) AS checks(uid, review, sent)
             WHERE journal.uid=checks.uid AND journal.review IS NOT NULL AND journal.registry_sent_at IS NULL
-        """, [(uid, Json(review)) for uid, review in checks], template='(%s, %s::jsonb)')
+        """, [(uid, Json(review), sent) for uid, review in checks], template='(%s, %s::jsonb, %s)')
 
 
 def replacement_waiting_count(review_source):

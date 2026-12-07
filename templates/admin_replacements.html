@@ -48,6 +48,11 @@
                     <button class="btn btn-primary" type="submit">Массовая сверка</button>
                 </form>
                 {% endif %}
+                <form method="post" action="{{ url_for('batch_send_replacements') }}"
+                      onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Отправляем…'">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <button class="btn btn-primary" type="submit"{% if not ready %} disabled title="Сначала выполните сверку"{% endif %}>Массовая отправка ({{ ready }})</button>
+                </form>
                 <p>Ждут сверки <strong>{{ waiting }}</strong>{% if problem %} · <span class="review-problem">С расхождениями {{ problem }}</span>{% endif %}</p>
             {% endif %}
         </div>

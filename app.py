@@ -8721,6 +8721,10 @@ def existing_reviewed_swap(sheet, task, bikes):
 def verified_swap_sheet_row(sheet, task, bikes, target):
     rows = sheet.get(f'A{target}:T{target}')
     row = rows[0] if rows else []
+    return verified_swap_values(row, task, bikes, target)
+
+
+def verified_swap_values(row, task, bikes, target):
     def identity(fields):
         serial, gos, iot = fields
         return re.sub(r'\s+', '', serial).upper(), act_bike_key(gos), ensure_iot_prefix(normalize_iot(iot))
@@ -8736,16 +8740,24 @@ def verified_swap_sheet_row(sheet, task, bikes, target):
 
 
 def append_bike_swap(sheet, task, bikes, target=None, notes=''):
-    uid, data = task['uid'], task['data']
     if sheet.col_count < 20:
         sheet.add_cols(20 - sheet.col_count)
     if not (sheet.acell('R1').value or '').strip():
         sheet.update('R1:T1', [['Мастер', 'ID заявки', 'Тип']], value_input_option='RAW')
-    ranges = []
+    new_row = target is None
     if target is None:
         target = last_swap_row(sheet, 'A:I') + 1
         if target > sheet.row_count:
             sheet.add_rows(target - sheet.row_count)
+    sheet.batch_update(swap_write_ranges(task, bikes, target, notes, new_row), value_input_option='RAW')
+    mirror_exported_swap(task, bikes)
+    return target
+
+
+def swap_write_ranges(task, bikes, target, notes, new_row):
+    uid, data = task['uid'], task['data']
+    ranges = []
+    if new_row:
         ranges.append({'range': f'A{target}:I{target}', 'values': [[
             swap_accepted_at(task).strftime('%d.%m.%Y %H:%M:%S'),
             data.get('address') or '', str(data['darks_number']), *swap_sheet_values(*bikes),
@@ -8756,10 +8768,14 @@ def append_bike_swap(sheet, task, bikes, target=None, notes=''):
         {'range': f'K{target}:L{target}', 'values': [[bike['serial'] for bike in bikes]]},
         {'range': f'P{target}:T{target}', 'values': [[reason, 'Применить', data['master'], uid, kind]]},
     ])
-    sheet.batch_update(ranges, value_input_option='RAW')
-    db.mirror_replacement({'uid': uid, 'master': data['master'], 'darks': data['darks_number'],
-                           'address': data.get('address'), 'kind': kind, 'old': bikes[0], 'new': bikes[1]})
-    return target
+    return ranges
+
+
+def mirror_exported_swap(task, bikes):
+    data = task['data']
+    db.mirror_replacement({'uid': task['uid'], 'master': data['master'], 'darks': data['darks_number'],
+                           'address': data.get('address'), 'kind': data.get('kind') or 'Эвакуация',
+                           'old': bikes[0], 'new': bikes[1]})
 
 
 def write_swap_report(uid, master, darks, address, old_data, new_data, kind, accepted_at=None):
@@ -9002,6 +9018,11 @@ def replacement_export_task(task, review):
                              'address': review.get('address') or data.get('address') or ''}}
 
 
+def replacement_can_send(review):
+    return review.get('state') == 'sending' or (
+        review.get('state') == 'checked' and review.get('source') == REPLACEMENT_REVIEW_SOURCE)
+
+
 @app.get('/admin/replacements')
 @login_required
 def admin_replacements():
@@ -9025,8 +9046,9 @@ def admin_replacements():
         records.sort(key=lambda record: record['review'].get('state') != 'issues')
     waiting = sum(record['review'].get('state') not in ('checked', 'sending') for record in records)
     problem = sum(record['review'].get('state') == 'issues' for record in records)
+    ready = sum(replacement_can_send(record['review']) for record in records)
     return render_template('admin_replacements.html', records=records, detail=bool(uid), csrf=csrf_token(), sent=sent,
-                           waiting=waiting, problem=problem,
+                           waiting=waiting, problem=problem, ready=ready,
                            sheet_url=f'https://docs.google.com/spreadsheets/d/{REPLACEMENT_BOOK_ID}/edit#gid={REPLACEMENT_GID}')
 
 
@@ -9069,6 +9091,142 @@ def batch_check_replacements():
     return redirect(back, code=303)
 
 
+def batch_export_replacements(records):
+    sheet = swap_sheet()
+    rows = sheet.get(f'A:{chr(64 + min(20, sheet.col_count))}')
+    existing = {}
+    pending_iot = {}
+    next_row = 2
+    for number, row in enumerate(rows[1:], 2):
+        uid = _sheet_cell(row, 18)
+        if uid:
+            existing.setdefault(uid, []).append((number, row))
+        if uid or any(str(cell).strip() for cell in row[:9]):
+            next_row = number + 1
+        if _sheet_cell(row, 16).casefold() == 'применить' and _sheet_cell(row, 9).casefold() != 'обработано':
+            for column in (5, 8):
+                iot = ensure_iot_prefix(normalize_iot(_sheet_cell(row, column)))
+                if iot:
+                    pending_iot.setdefault(iot, []).append((uid, number))
+
+    inventory = None
+    writes, changes, confirmed = [], [], []
+    sent_fields = {'state': 'sent', 'sent_by': session.get('master_login'),
+                   'sent_at': get_msk_now().isoformat()}
+    for record in records:
+        task, review = record['task'], record['review']
+        uid = task['uid']
+        bikes = review['checked']
+        export_task = replacement_export_task(task, review)
+        found = existing.get(uid, [])
+        target = None
+        try:
+            if len(found) > 1:
+                raise ValueError(f'В «Замены вело» несколько строк с ID {uid}.')
+            if found:
+                target, row = found[0]
+                if verified_swap_values(row, export_task, bikes, target):
+                    confirmed.append((uid, {**review, **sent_fields, 'row': target}))
+                    continue
+        except ValueError as exc:
+            changes.append((uid, {**review, 'state': 'issues', 'issues': [str(exc)]}))
+            continue
+        if inventory is None:
+            inventory = replacement_inventory(force=True)
+        current = checked_replacement(task, review, review.get('bikes') or bikes, review.get('notes', ''),
+                                      inventory, replacement_darks_number(task, review))
+        if current['issues']:
+            changes.append((uid, current))
+            continue
+        export_task = replacement_export_task(task, current)
+        writes.append((export_task, current, target))
+
+    # Two pending swaps cannot both use the same physical bike in the same batch.
+    by_iot = {}
+    for task, review, _ in writes:
+        for bike in review['checked']:
+            by_iot.setdefault(bike['iot'], set()).add(task['uid'])
+    ranges, verify = [], []
+    blocked = len(changes)
+    for task, review, target in writes:
+        uid = task['uid']
+        overlaps = sorted(set().union(*(by_iot[bike['iot']] for bike in review['checked'])) - {uid})
+        if overlaps:
+            changes.append((uid, {**review, 'state': 'issues',
+                                  'issues': ['Тот же велосипед указан в других заменах: ' + ', '.join(overlaps) + '.']}))
+            blocked += 1
+            continue
+        pending_rows = sorted({number for bike in review['checked'] for other, number in pending_iot.get(bike['iot'], [])
+                               if other != uid})
+        if pending_rows:
+            numbers = ', '.join(str(number) for number in pending_rows)
+            changes.append((uid, {**review, 'state': 'issues',
+                                  'issues': [f'Тот же велосипед уже ждёт применения в «Замены вело», строки {numbers}.']}))
+            blocked += 1
+            continue
+        new_row = target is None
+        if new_row:
+            target = next_row
+            next_row += 1
+        review = {**review, 'state': 'sending'}
+        changes.append((uid, review))
+        ranges.extend(swap_write_ranges(task, review['checked'], target, review.get('notes', ''), new_row))
+        verify.append((task, review, target))
+
+    db.save_replacement_checks(confirmed, sent=True)
+    db.save_replacement_checks(changes)
+    if not ranges:
+        return len(confirmed), blocked, 0
+    if sheet.col_count < 20:
+        sheet.add_cols(20 - sheet.col_count)
+    if not rows or not _sheet_cell(rows[0], 17):
+        ranges.append({'range': 'R1:T1', 'values': [['Мастер', 'ID заявки', 'Тип']]})
+    last_target = max(target for _, _, target in verify)
+    if last_target > sheet.row_count:
+        sheet.add_rows(last_target - sheet.row_count)
+    sheet.batch_update(ranges, value_input_option='RAW')
+
+    first_target = min(target for _, _, target in verify)
+    returned = sheet.get(f'A{first_target}:T{last_target}')
+    accepted = []
+    for task, review, target in verify:
+        index = target - first_target
+        try:
+            if index < len(returned) and verified_swap_values(returned[index], task, review['checked'], target):
+                accepted.append((task['uid'], {**review, **sent_fields, 'row': target}))
+                mirror_exported_swap(task, review['checked'])
+        except ValueError:
+            continue
+    db.save_replacement_checks(accepted, sent=True)
+    return len(confirmed) + len(accepted), blocked, len(verify) - len(accepted)
+
+
+@app.post('/admin/replacements/batch-send')
+@login_required
+def batch_send_replacements():
+    if session.get('role') != 'admin' or not secrets.compare_digest(
+            csrf_token().encode(), request.form.get('csrf', '').encode()):
+        abort(403)
+    back = url_for('admin_replacements')
+    try:
+        with data_file_lock('replacement', blocking=False) as acquired:
+            if not acquired:
+                flash('Другая сверка или отправка ещё выполняется. Повторите через несколько секунд.')
+                return redirect(back, code=303)
+            records = [record for record in reversed(db.replacement_reviews())
+                       if replacement_can_send(record['review'])]
+            if not records:
+                flash('Готовых замен нет. Сначала выполните сверку.')
+                return redirect(back, code=303)
+            sent, blocked, unconfirmed = batch_export_replacements(records)
+        flash(f'Отправлено в «Замены вело»: {sent}. С расхождениями: {blocked}.'
+              + (f' Нужно подтвердить отправку: {unconfirmed}.' if unconfirmed else ''))
+    except Exception as exc:
+        logger.warning('Массовая отправка замен: %s', type(exc).__name__)
+        flash('Google пока не подтвердил массовую отправку. Повторите её: сервер сверит уже записанные строки по ID.')
+    return redirect(back, code=303)
+
+
 @app.post('/admin/replacements/<uid>')
 @login_required
 def review_replacement(uid):
@@ -9106,9 +9264,7 @@ def review_replacement(uid):
                     db.save_replacement_review(uid, result)
                 flash('Найдены расхождения. Исправьте данные и повторите проверку.' if result['issues'] else
                       'Проверка пройдена. Теперь можно отправить замену в Google.')
-            elif (review.get('state') not in ('checked', 'sending')
-                  or (review.get('state') == 'checked' and review.get('source') != REPLACEMENT_REVIEW_SOURCE)
-                  or request.form.get('version') != review.get('version')):
+            elif not replacement_can_send(review) or request.form.get('version') != review.get('version'):
                 flash('Откройте актуальную сверку и проверьте данные перед отправкой.')
             else:
                 sheet = swap_sheet()
