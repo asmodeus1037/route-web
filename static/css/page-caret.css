@@ -2,6 +2,10 @@ body {
     caret-color: transparent;
 }
 
+body :where(:not(input, textarea, [contenteditable], [contenteditable] *)) {
+    caret-color: transparent;
+}
+
 :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
     caret-color: auto;
 }

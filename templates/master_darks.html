@@ -285,7 +285,7 @@
             <button type="button" class="fast-side refuse-btn" onclick="refuseEvacuation('{{ name }}', '{{ darks_number }}', '{{ t.uid }}')">Отказ от эвакуации</button>
             
             <div class="ticket-desc">{{ t.desc }}</div>
-            <div class="evacuation-bike-type">Тип велосипеда к замене<strong>{{ t.old_bike_type or t.bike_type or 'Уточните тип' }}</strong></div>
+            <div class="evacuation-bike-type">Тип велосипеда к замене<strong>{{ t.evacuation_bike_type or 'Уточните тип' }}</strong></div>
             
             <div class="gos-display">
                 <span class="label">🚲 Велосипед:</span> {{ t.gos or 'Гос номер не указан' }}

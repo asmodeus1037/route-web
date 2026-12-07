@@ -853,7 +853,13 @@ function getActiveTabId() {
 function getFilteredTickets(tickets) {
     var masterFilter = document.getElementById('masterFilter').value;
     var sourceFilter = document.getElementById('sourceFilter').value;
-    var search = document.getElementById('searchInput').value.toLowerCase();
+    var search = document.getElementById('searchInput').value.trim().toLowerCase().replace(/ё/g, 'е');
+    function plate(value) {
+        return String(value || '').toUpperCase().replace(/[АВЕКМНОРСТУХ]/g, function(letter) {
+            return 'ABEKMHOPCTYX'['АВЕКМНОРСТУХ'.indexOf(letter)];
+        }).replace(/[^A-Z0-9]/g, '');
+    }
+    var plateQuery = plate(search);
     var result = [];
     for (var i = 0; i < tickets.length; i++) {
         var t = tickets[i];
@@ -862,11 +868,10 @@ function getFilteredTickets(tickets) {
                           masterFilter === 'unassigned' ? !t.master :
                           t.master === masterFilter;
         var sourceMatch = sourceFilter === 'all' ? true : t.source === sourceFilter;
-        var searchMatch = (t.uid || '').toLowerCase().indexOf(search) !== -1 ||
-                          (t.desc || '').toLowerCase().indexOf(search) !== -1 ||
-                          (t.gos || '').toLowerCase().indexOf(search) !== -1 ||
-                          (t.iot || '').toLowerCase().indexOf(search) !== -1 ||
-                          (t.supplier || '').toLowerCase().indexOf(search) !== -1;
+        var fields = [t.uid, t.desc, t.gos, t.iot, t.supplier, t.darks, t.address, t.darks_name];
+        var searchMatch = !search || fields.some(function(value) {
+            return String(value || '').toLowerCase().replace(/ё/g, 'е').includes(search);
+        }) || Boolean(plateQuery && plate(t.gos).includes(plateQuery));
         if (masterMatch && sourceMatch && searchMatch) {
             result.push(t);
         }
@@ -889,6 +894,9 @@ function renderCurrentTab() {
     if (!dirName) return;
     
     var tickets = (directionsData[dirName] && directionsData[dirName].tickets) ? directionsData[dirName].tickets : [];
+    if (document.getElementById('searchInput').value.trim()) {
+        tickets = Object.values(directionsData).flatMap(function(direction) { return direction.tickets || []; });
+    }
     var containerId = 'renderDir' + tabIndex;
     
     var filtered = getFilteredTickets(tickets);

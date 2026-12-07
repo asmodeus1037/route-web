@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <link rel="stylesheet" href="/static/css/page-caret.css">
+    <link rel="stylesheet" href="/static/css/page-caret.css?v=2">
     <link rel="icon" href="/static/img/vanta.png" type="image/png">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -166,6 +166,10 @@
         </div>
     </div>
     
+    <details class="management-card" style="margin:12px 0" ontoggle="if(this.open && !this.querySelector('iframe').hasAttribute('src')) this.querySelector('iframe').src=this.querySelector('iframe').dataset.src">
+        <summary style="cursor:pointer;font-weight:700">График смен и отчёты</summary>
+        <iframe title="График смен и отчёты" data-src="{{ url_for('admin_field_schedule', embed=1) }}" onload="if(this.hasAttribute('src') && this.contentDocument) this.style.height = this.contentDocument.body.scrollHeight + 'px'" style="display:block;width:100%;height:680px;border:0;margin-top:8px"></iframe>
+    </details>
     <div class="tabs" id="tabHeaders">
         <button class="tab-btn active" data-tab="tab-1">📍 Напр 1 <span class="count">({{ directions.get('Напр 1', {}).get('active_count', 0) }})</span></button>
         <button class="tab-btn" data-tab="tab-2">📍 Напр 2 <span class="count">({{ directions.get('Напр 2', {}).get('active_count', 0) }})</span></button>
@@ -190,7 +194,7 @@
             <option value="Заявки бот">Бот</option>
             <option value="Импорт М4">Импорт М4</option>
         </select>
-        <input type="text" id="searchInput" placeholder="🔍 Поиск..." oninput="renderCurrentTab()">
+        <input type="text" id="searchInput" placeholder="Даркстор, адрес, госномер или заявка" oninput="renderCurrentTab()">
         <button class="btn btn-outline btn-sm" onclick="resetFilters()">Сброс</button>
     </div>
     
@@ -470,6 +474,6 @@
         now: '{{ now }}'
     };
 </script>
-<script src="/static/js/admin.js?v=44"></script>
+<script src="/static/js/admin.js?v=45"></script>
 </body>
 </html>

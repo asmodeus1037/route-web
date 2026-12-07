@@ -63,16 +63,18 @@
     <h2>{{ master }} · {{ detail.title }}</h2>
     {% if detail.report %}<p>Отчёт за этот день написан.</p>{% else %}<p class="bad">Отчёт за этот день не написан.</p>{% endif %}
     {% if not detail.saved_assignment %}
-    <p class="lead">Это утро в маршрут не попадало: кнопку «Уведомить кураторов» тогда не нажимали.</p>
+    <p class="lead">План на эту дату не был сохранён. Ниже доступны записи журнала работ.</p>
+    {% elif detail.source == 'draft' %}
+    <p class="lead">План ещё уточняется. Он закрепится после четырёх часов без переназначений.</p>
     {% endif %}
     <div class="ui-table-scroll"><table>
-        <tr><th>Заявка</th><th>Описание</th><th>Дарк</th><th></th></tr>
+        <tr><th>Заявка</th><th>Описание</th><th>Дарк</th><th>Фактические результаты</th></tr>
         {% for ticket in detail.tickets %}
         <tr>
             <td>{{ ticket.gos }}</td>
             <td>{{ ticket.desc or '—' }}</td>
             <td>{{ ticket.darks or '—' }}</td>
-            <td class="{% if ticket.done %}done{% else %}wait{% endif %}">{% if ticket.done %}Сделано{% else %}Не сделано{% endif %}</td>
+            <td class="{% if ticket.done %}done{% else %}wait{% endif %}">{{ ticket.results|join(' · ') if ticket.results else 'Нет результата' }}</td>
         </tr>
         {% else %}
         <tr><td colspan="4">В этом маршруте заявок нет.</td></tr>
@@ -96,11 +98,11 @@
             {% set ns.day = route.date %}
             {% endif %}
             <details class="card">
-                <summary>{{ route.master }} · назначено {{ route.assigned }} · сделано {{ route.done }}</summary>
+                <summary>{{ route.master }} · в плане {{ route.assigned }} · выполнено {{ route.done }}{% if route.source == 'draft' %} · план уточняется{% endif %}</summary>
                 {% if route.report_late %}<div class="note">Отчёт не написан</div>{% endif %}
                 {% for ticket in route.tickets %}
                 <p>{{ ticket.gos }} · {{ ticket.desc or 'Без описания' }}{% if ticket.darks %} · дарк {{ ticket.darks }}{% endif %}
-                    <span class="{{ 'ok' if ticket.done else 'bad' }}">{{ 'Сделано' if ticket.done else 'Не сделано' }}</span>
+                    <span class="{{ 'ok' if ticket.done else 'bad' }}">{{ ticket.results|join(' · ') if ticket.results else 'Нет результата' }}</span>
                 </p>
                 {% else %}<p class="note">В маршруте заявок нет.</p>{% endfor %}
                 <a class="back" href="{{ url_for('admin_history', master=route.master, day=route.date, q=query) }}">Детали маршрута</a>
@@ -110,7 +112,7 @@
             {% endif %}
         {% endfor %}
     {% else %}
-        <p class="lead">За месяц маршрутов ещё нет. Они появятся после кнопки «Уведомить кураторов».</p>
+        <p class="lead">За месяц сохранённых планов пока нет.</p>
     {% endif %}
     {% endif %}
     <h2>Журнал работ</h2>

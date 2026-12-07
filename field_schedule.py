@@ -13,6 +13,7 @@ FIELD_TEAM = {
     'чебан сергей': ('Чебан Сергей', ('сергей',)),
     'коновалов евгений': ('Коновалов Евгений', ('евгений', 'транзит', 'сергей транзит')),
 }
+MANAGEMENT = {'степанов павел', 'улановский илья'}
 
 
 def person_key(value):
@@ -23,7 +24,7 @@ def schedule_month_title(month):
     return f'{MONTHS[month.month - 1]} {month.year % 100:02d}'
 
 
-def field_calendar(schedule, reports, local_reports, month, today):
+def field_calendar(schedule, reports, local_reports, month, today, team='all', activity=None):
     total_days = monthrange(month.year, month.month)[1]
     dates = [date(month.year, month.month, number) for number in range(1, total_days + 1)]
     header = next((row for row in schedule if any(person_key(value) == 'фио' for value in row)), [])
@@ -52,18 +53,42 @@ def field_calendar(schedule, reports, local_reports, month, today):
             confirmed[(key, stamp.date())] = report
 
     people = []
+    activity = activity or {}
     for row in schedule:
         name = person_key(row[name_index]) if len(row) > name_index else ''
-        if name not in FIELD_TEAM:
+        if not name or name in MANAGEMENT or name.startswith(('всего', 'фио', 'итого')):
+            continue
+        is_field = name in FIELD_TEAM
+        if (team == 'field' and not is_field) or (team == 'shop' and is_field):
+            continue
+        if not is_field and not any(str(row[col]).strip() for col in columns.values() if col < len(row)):
             continue
         days = []
         for day in dates:
             col = columns[day.day]
             mark = str(row[col] or '').strip() if len(row) > col else ''
             works = bool(re.fullmatch(r'[1-9]\d*(?:[.,]\d+)?', mark))
-            report = confirmed.get((name, day))
-            state = ('report' if report else 'off' if not works else
+            report = confirmed.get((name, day)) if is_field else None
+            state = ('report' if report and works else 'conflict' if report else 'off' if not works else
+                     'planned' if not is_field else
                      'missing' if day < today else 'today' if day == today else 'planned')
-            days.append({'day': day, 'mark': mark, 'working': works, 'state': state, 'report': report})
-        people.append({'name': FIELD_TEAM[name][0], 'days': days})
+            repairs, replacements = activity.get((name, day), (0, 0))
+            days.append({'day': day, 'mark': mark, 'working': works, 'state': state, 'report': report,
+                         'repairs': repairs, 'replacements': replacements})
+        people.append({'name': FIELD_TEAM[name][0] if is_field else str(row[name_index]).strip(),
+                       'days': days, 'group': 'Выездные' if is_field else 'Мастерская', 'field': is_field})
+    people.sort(key=lambda person: not person['field'])
     return dates, people
+
+
+def schedule_activity(events):
+    from field_stats import normalized_events
+
+    aliases = {alias: key for key, (_, names) in FIELD_TEAM.items() for alias in (key, *names)}
+    result = {}
+    for row in normalized_events(events):
+        key = aliases.get(person_key(row['master']))
+        if key and row['kind'] in ('repair', 'replacement'):
+            counts = result.setdefault((key, row['at'].date()), [0, 0])
+            counts[row['kind'] == 'replacement'] += 1
+    return result

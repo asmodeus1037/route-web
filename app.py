@@ -21,8 +21,10 @@ import secrets
 from functools import wraps
 from werkzeug.security import check_password_hash
 from parts_usage import part_usage
-from field_stats import event_kind, performance, report_time, team_closing_average
-from field_schedule import field_calendar, schedule_month_title
+from field_stats import event_kind, normalized_events, performance, report_time, team_closing_average
+from field_schedule import field_calendar, schedule_activity, schedule_month_title
+from route_plan import track_routes
+from field_parts import FIELD_PARTS
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
@@ -67,10 +69,12 @@ PARTS = [
     ('Руль', 550),
     ('Фара', 750),
 ]
-PARTS_PRICE = {name: price for name, price in PARTS}
-PARTS_SET = set(PARTS_PRICE)
 SEED_PARTS = list(PARTS)
 app.config['WORKSHOP_PARTS'] = [name for name, _ in SEED_PARTS]
+seed_names = {name for name, _ in SEED_PARTS}
+PARTS.extend((name, 0) for name in FIELD_PARTS if name not in seed_names)
+PARTS_PRICE = dict(PARTS)
+PARTS_SET = set(PARTS_PRICE)
 CACHE_TTL = 300
 CACHE_DIR = "/data/cache"
 app.secret_key = session_key(CACHE_DIR)
@@ -629,6 +633,7 @@ def load_darks_reference(force=False):
         if len(rows) > 1:
             header = rows[0]
             i_address = column_index(header, ['адрес'], 1)
+            i_name = column_index(header, ['название'], column_index(header, ['наименование'], -1))
             i_direction = column_index(header, ['направ'], 2)
             i_coords = column_index(header, ['коорд'], 3)
             i_master = column_index(header, ['мастер'], 7)
@@ -638,9 +643,10 @@ def load_darks_reference(force=False):
                     continue
                 darks_num = str(row[0]).strip()
                 def cell(index):
-                    return row[index].strip() if len(row) > index and row[index] else ''
+                    return row[index].strip() if 0 <= index < len(row) and row[index] else ''
                 fresh[darks_num] = {
                     'address': cell(i_address),
+                    'name': cell(i_name),
                     'direction': cell(i_direction),
                     'coords': cell(i_coords),
                     'curators': cell(4),
@@ -1950,6 +1956,8 @@ def refresh_all_master_caches():
 def batch_update_masters(changes):
     """Сразу в базу. В таблицу уходит очередью, страница больше не ждёт Google."""
     updated_count = 0
+    update_route_tracking()
+    assignments = []
     for change in changes or []:
         uid = (change or {}).get('uid')
         if not uid:
@@ -1990,12 +1998,19 @@ def batch_update_masters(changes):
             'data': {'master': master, 'skip_report': True},
         })
         updated_count += 1
+        ticket = find_cached_ticket(uid)
+        if ticket:
+            assignments.append((uid, master, route_ticket(ticket)))
+    if assignments:
+        update_route_tracking(assignments)
     if _tickets_mem:
         store_ticket_memory(_tickets_mem, fresh=False)
         publish_caches(_tickets_mem)
     return updated_count
 
 def clear_masters(master_name=None):
+    update_route_tracking()
+    assignments = []
     wanted = clean_name(master_name) if master_name else ''
     tickets = list(_tickets_mem or get_tickets_from_sheets())
     grouped = {}
@@ -2016,6 +2031,10 @@ def clear_masters(master_name=None):
         remember_master_cleared(ticket.get('uid'))
         db.mirror_ticket(ticket)
         cleared += 1
+        if ticket.get('uid'):
+            assignments.append((ticket['uid'], '', {}))
+    if assignments:
+        update_route_tracking(assignments)
     if grouped:
         book = get_sheet_client()
         for source, updates in grouped.items():
@@ -2859,6 +2878,7 @@ def use_parts(rows):
         clean.append((title, cost))
     if not clean:
         return PARTS
+    clean.extend((title, 0) for title in FIELD_PARTS if title not in seen)
     PARTS = clean
     PARTS_PRICE = {title: cost for title, cost in clean}
     PARTS_SET = set(PARTS_PRICE)
@@ -3465,6 +3485,7 @@ def process_queue_background():
         try:
             time.sleep(10)
             drop_retired_masters()
+            update_route_tracking()
             try:
                 flush_queue()
             finally:
@@ -3604,10 +3625,6 @@ def notify_curators(message):
             sent = by_dark.get(dark, 1 if not body.get('results') else 0)
             rows.append({'darks': dark, 'sent': sent, 'tickets': int(group.get('count') or 0)})
         marks = remember_curator_sent(rows)
-        try:
-            remember_notified_routes()
-        except Exception as exc:
-            logger.warning(f'Маршрут дня не сохранился: {exc}')
         return {'success': True, 'marks': marks, 'count': body.get('count', 0)}
     except Exception as e:
         logger.warning(f'Не отправились сообщения кураторам: {e}')
@@ -5883,7 +5900,7 @@ def restrict_workshop_accounts():
 
 @app.after_request
 def no_store_master_pages(response):
-    if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry', '/login')):
+    if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry', '/admin/field-schedule', '/login')):
         response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -5930,6 +5947,9 @@ def admin_panel():
     directions = rebucket_admin(cache_data.get('directions') or {})
     for group in directions.values():
         for ticket in group['tickets']:
+            dark = darks_ref.get(str(ticket.get('darks') or '').strip(), {})
+            ticket['darks_name'] = dark.get('name') or ''
+            ticket['address'] = dark.get('address') or ticket.get('address') or ''
             if is_power_ticket(ticket):
                 ticket['route_qty'] = ticket_piece_count(ticket)
     darks_people = {}
@@ -6145,53 +6165,40 @@ def api_batch_update():
             refresh_master_cache(master)
     return jsonify({'success': True, 'updated': updated})
 
-def remember_notified_routes():
-    tickets = []
-    cache = get_admin_cache() or {}
-    for dir_data in cache.get('directions', {}).values():
-        tickets.extend(dir_data.get('tickets') or [])
-    if not tickets:
-        tickets = get_tickets_from_sheets()
-    day = get_msk_now().date().isoformat()
-    fresh = {}
-    for ticket in tickets:
-        master = (ticket.get('master') or '').strip()
-        if not master or not is_active_status(ticket.get('status')):
-            continue
-        fresh.setdefault(master, []).append({
-            'uid': ticket.get('uid') or '',
-            'gos': ticket.get('gos') or '',
-            'type': ticket.get('type') or '',
-            'desc': ticket.get('desc') or '',
-            'darks': str(ticket.get('darks') or ''),
-            'status': ticket.get('status') or '',
-        })
-    raw = read_cache('route_days.json') or {}
-    items = raw.get('items') if isinstance(raw, dict) else []
-    if not isinstance(items, list):
-        items = []
-    for master, rows in fresh.items():
-        current = None
-        for item in items:
-            if item.get('master') == master and item.get('date') == day:
-                current = item
-                break
-        if current is None:
-            items.append({'master': master, 'date': day, 'tickets': rows})
-            continue
-        stored = current.get('tickets') or []
-        known = {str(row.get('uid')) for row in stored if row.get('uid')}
-        for row in rows:
-            uid = str(row.get('uid') or '')
-            if uid and uid in known:
-                continue
-            if not uid and any(old.get('gos') == row.get('gos') and old.get('darks') == row.get('darks') and old.get('desc') == row.get('desc') for old in stored):
-                continue
-            stored.append(row)
-            if uid:
-                known.add(uid)
-        current['tickets'] = stored
-    write_cache('route_days.json', {'items': items[-800:]})
+def route_ticket(ticket):
+    return {key: str(ticket.get(key) or '') for key in ('uid', 'gos', 'type', 'desc', 'darks', 'status')}
+
+
+def update_route_tracking(changes=None):
+    try:
+        day = get_msk_now().date().isoformat()
+        with data_file_lock('route-tracking'):
+            store = read_cache('route_tracking.json') or {}
+            seeded = day in store.get('days', {})
+            assigned = {}
+            if not seeded:
+                for bucket in (get_admin_cache() or {}).get('directions', {}).values():
+                    for ticket in bucket.get('tickets', []):
+                        uid, master = ticket.get('uid'), ticket.get('master')
+                        if uid and master and is_active_status(ticket.get('status')):
+                            assigned.setdefault(master, {})[uid] = route_ticket(ticket)
+            if not store.get('days') and not assigned and not changes:
+                return
+            plans = track_routes(store, day, time.time(), assigned, changes)
+            if not (plans or changes or not seeded):
+                return
+            old = store.get('plans', [])
+            keys = {(plan['master'], plan['date']) for plan in plans}
+            store['plans'] = ([plan for plan in old if (plan['master'], plan['date']) not in keys] + plans)[-800:]
+            path = get_cache_path('route_tracking.json')
+            with open(path + '.tmp', 'w', encoding='utf-8') as handle:
+                json.dump(store, handle, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(path + '.tmp', path)
+    except Exception as exc:
+        logger.warning('Автоматический маршрут не сохранился: %s', type(exc).__name__)
+
 
 @app.route('/api/send_route', methods=['POST'])
 @login_required
@@ -6579,8 +6586,11 @@ def admin_history():
             folded in str(row.get(key) or '').casefold() for key in ('master', 'uid', 'desc', 'detail', 'darks')
         ):
             items.append(row)
-    routes = month_routes(master, query)
-    detail = master_route_detail(master, day) if master and day else None
+    today = get_msk_now().date()
+    events, _ = field_stat_events(today - timedelta(days=30), today, master_name_list())
+    outcomes = route_outcomes(events)
+    routes = month_routes(master, query, outcomes)
+    detail = master_route_detail(master, day, outcomes) if master and day else None
     return render_template(
         'admin_history.html',
         items=items[:300],
@@ -6596,11 +6606,43 @@ def admin_history():
 def route_snapshots():
     raw = read_cache('route_days.json') or {}
     items = raw.get('items') if isinstance(raw, dict) else []
-    return items if isinstance(items, list) else []
+    saved = {(row['master'], row['date']): row for row in items or []}
+    automatic = read_cache('route_tracking.json') or {}
+    for row in automatic.get('plans', []):
+        saved[row['master'], row['date']] = row
+    today = get_msk_now().date().isoformat()
+    for master, candidate in automatic.get('days', {}).get(today, {}).get('masters', {}).items():
+        if not candidate.get('frozen') and candidate.get('tickets'):
+            saved[master, today] = {'master': master, 'date': today, 'source': 'draft',
+                                    'tickets': list(candidate['tickets'].values())}
+    return list(saved.values())
 
-def month_routes(master='', query=''):
+
+def route_outcomes(events):
+    results = {}
+    by_day = {}
+    for row in events:
+        if row.get('uid') and row.get('at'):
+            by_day.setdefault(row['at'].date().isoformat(), []).append(row)
+    for day, rows in by_day.items():
+        for row in sorted(normalized_events(rows), key=lambda item: item['at']):
+            key = (stats_master_key(row['master']), day, row['uid'])
+            results.setdefault(key, []).append(row['kind'])
+    return results
+
+
+def route_result(kinds):
+    labels = {'repair': 'Выполнен ремонт', 'replacement': 'Заменён велосипед', 'battery': 'Заменено АКБ',
+              'charger': 'Заменено З.У.', 'evacuation': 'Поставлена эвакуация', 'missing': 'Вело отсутствовал',
+              'followup': 'Нужно доделать', 'refusal': 'Отказ от эвакуации', 'other_closed': 'Закрыто'}
+    return [labels[kind] for kind in kinds], any(kind in ('repair', 'replacement', 'battery', 'charger') for kind in kinds)
+
+def month_routes(master='', query='', outcomes=None):
     start = (get_msk_now().date() - timedelta(days=30)).isoformat()
-    history = work_history_items()
+    if outcomes is None:
+        today = get_msk_now().date()
+        events, _ = field_stat_events(today - timedelta(days=30), today, master_name_list())
+        outcomes = route_outcomes(events)
     needle = normalize_gos(query)
     rows = []
     for snap in route_snapshots():
@@ -6609,17 +6651,11 @@ def month_routes(master='', query=''):
         if not day or day < start or (master and who != master):
             continue
         tickets = snap.get('tickets') or []
-        done_ids = set()
-        for row in history:
-            if row.get('master') != who or str(row.get('timestamp') or '')[:10] != day:
-                continue
-            if row.get('uid'):
-                done_ids.add(str(row.get('uid')))
         shown = []
         done = 0
         for ticket in tickets:
             uid = str(ticket.get('uid') or '')
-            closed = bool(uid and uid in done_ids)
+            labels, closed = route_result(outcomes.get((stats_master_key(who), day, uid), ()))
             if closed:
                 done += 1
             if needle and needle not in normalize_gos(ticket.get('gos')):
@@ -6630,6 +6666,7 @@ def month_routes(master='', query=''):
                 'desc': ticket.get('desc') or '',
                 'darks': ticket.get('darks') or '',
                 'done': closed,
+                'results': labels,
             })
         if needle and not shown:
             continue
@@ -6642,6 +6679,7 @@ def month_routes(master='', query=''):
             'date': day,
             'title': title,
             'master': who,
+            'source': snap.get('source') or 'legacy',
             'assigned': len(tickets),
             'done': done,
             'tickets': shown,
@@ -6662,34 +6700,30 @@ def dispute_uid_of(item):
     match = re.match(r'(.+)-\d{14}$', body)
     return match.group(1) if match else ''
 
-def master_route_detail(master, day):
+def master_route_detail(master, day, outcomes):
     assigned = []
+    source = ''
     for snap in route_snapshots():
         if snap.get('master') == master and snap.get('date') == day:
             assigned = list(snap.get('tickets') or [])
+            source = snap.get('source') or 'legacy'
     done_rows = []
-    done_uid = set()
-    done_gos = set()
     for row in work_history_items():
         if row.get('master') != master or str(row.get('timestamp') or '')[:10] != day:
             continue
         done_rows.append(row)
-        if row.get('uid'):
-            done_uid.add(str(row.get('uid')))
-        gos = normalize_gos(row.get('gos'))
-        if gos:
-            done_gos.add(gos)
     saved = bool(assigned)
     tickets = []
     for ticket in assigned:
         uid = str(ticket.get('uid') or '')
-        done = bool(uid and uid in done_uid)
+        labels, done = route_result(outcomes.get((stats_master_key(master), day, uid), ()))
         tickets.append({
             'uid': uid,
             'gos': ticket.get('gos') or ticket.get('type') or '—',
             'desc': ticket.get('desc') or '',
             'darks': ticket.get('darks') or '',
             'done': done,
+            'results': labels,
         })
     disputes = []
     blob_sources = [str(ticket.get('gos') or '') for ticket in tickets]
@@ -6724,6 +6758,7 @@ def master_route_detail(master, day):
         'disputes': disputes,
         'report': reported,
         'saved_assignment': saved,
+        'source': source,
     }
 
 @app.route('/admin/history/dispute/<uid>/hide', methods=['POST'])
@@ -7148,6 +7183,10 @@ def admin_field_schedule():
     if session.get('role') != 'admin':
         abort(403)
     today = get_msk_now().date()
+    team = request.args.get('team', 'all')
+    if team not in ('field', 'shop', 'all'):
+        team = 'all'
+    embedded = request.args.get('embed') == '1'
     try:
         selected = datetime.strptime(request.args.get('day', ''), '%Y-%m-%d').date()
     except ValueError:
@@ -7166,16 +7205,24 @@ def admin_field_schedule():
     try:
         book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
         schedule = book.worksheet(title).get('A1:AJ80')
+        end = following - timedelta(days=1)
+        activity = {}
+        if team != 'shop':
+            events, _ = field_stat_events(month, end, master_name_list())
+            activity = schedule_activity(events)
         dates, people = field_calendar(schedule, [(_sheet_cell(row, i) for i in range(4)) for row in report_rows],
-                                       shift_report_items(), month, today)
+                                       shift_report_items(), month, today, team, activity)
         if not people:
-            warning = 'В листе не найдены мастера выездной команды.'
+            warning = 'В листе не найдены сотрудники выбранной команды.'
     except Exception as exc:
         logger.warning('Расписание выездной команды: %s', type(exc).__name__)
         warning = f'Не удалось открыть расписание «{title}». Проверьте, что лист существует и доступен.'
         dates, people = [], []
+    monday = selected - timedelta(days=selected.weekday())
     return render_template('admin_field_schedule.html', title=title, selected=selected, today=today,
-                           previous=previous, following=following, dates=dates, people=people, warning=warning)
+                           previous=monday - timedelta(days=7), following=monday + timedelta(days=7),
+                           dates=dates, people=people, warning=warning, team=team, embedded=embedded,
+                           visible={d for d in dates if monday <= d < monday + timedelta(days=7)})
 
 
 @app.route('/admin/stats/parts')
@@ -7458,6 +7505,9 @@ def master_darks(name, darks_number):
         apply_transit_meta(t)
         t['hours_since'] = ticket_hours(t)
     fill_old_bike(filtered)
+    for t in filtered:
+        if is_evacuation_ticket(t):
+            t['evacuation_bike_type'] = evacuation_bike_type(t.get('old_bike_type') or t.get('bike_type'))
     
     if is_transit_master(name):
         gos_counts = {}
@@ -7500,6 +7550,8 @@ def master_text_plan(name):
         master_tickets = [t for t in tickets if t.get('master') == name and is_active_status(t.get('status'))]
     for t in master_tickets:
         t['hours_since'] = ticket_hours(t)
+    if is_transit_master(name):
+        fill_old_bike(master_tickets)
     pending_count = len([t for t in master_tickets if t.get('status') in ('pending', 'processed', 'fail')])
     todo_count = len([t for t in master_tickets if t.get('status') == 'todo'])
     return render_template('text_plan.html',
@@ -7538,10 +7590,17 @@ def plan_bike_lines(name, tickets):
     if not is_transit_master(name):
         return []
     counts = {}
+    seen = set()
     for ticket in tickets or []:
-        if ticket.get('status') == 'done' or is_power_ticket(ticket):
+        if not is_active_status(ticket.get('status')) or not is_evacuation_ticket(ticket) or is_power_ticket(ticket):
             continue
-        bike = (ticket.get('bike_type') or ticket.get('type') or 'Велосипед').strip()
+        identifier = (act_bike_key(ticket.get('gos')) or ticket.get('old_serial')
+                      or ticket.get('iot') or ticket.get('uid'))
+        key = (str(ticket.get('darks') or ''), identifier)
+        if key in seen:
+            continue
+        seen.add(key)
+        bike = evacuation_bike_type(ticket.get('old_bike_type') or ticket.get('bike_type'))
         company = (ticket.get('supplier') or ticket.get('company') or 'без компании').strip()
         key = (bike, company)
         counts[key] = counts.get(key, 0) + 1
@@ -7549,6 +7608,15 @@ def plan_bike_lines(name, tickets):
     for (bike, company), qty in sorted(counts.items(), key=lambda item: (-item[1], item[0][0])):
         lines.append(f'{qty} {bike} ({company})')
     return lines
+
+
+def evacuation_bike_type(value):
+    value = clean_name(value)
+    if 'красн' in value:
+        return 'Красный'
+    if any(token in value for token in ('монстр', 'monster', 'аймико', 'джетсон', 'jetson')):
+        return 'Монстр'
+    return 'Тип не указан'
 
 @app.route('/master/<name>/history')
 @login_required
@@ -7896,7 +7964,7 @@ def set_trunk_qty(master, name, qty):
 @login_required
 def api_parts_catalog():
     parts_now()
-    return jsonify({'parts': [name for name, price in PARTS]})
+    return jsonify({'parts': [name for name, _ in PARTS if clean_name(name) != 'подшипник']})
 
 @app.route('/admin/zelenograd', methods=['GET', 'POST'])
 @login_required
