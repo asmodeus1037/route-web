@@ -9,10 +9,15 @@
     <link rel="stylesheet" href="/static/css/management.css">
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
     <style>
-        .review-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-        .review-row fieldset { margin: 0; min-width: 0; }
+        .review-card .review-form { display: grid; gap: 12px; max-width: 940px; }
+        .review-form > button { justify-self: start; }
+        .review-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+        .review-row fieldset { margin: 0; min-width: 0; border: 1px solid #cbd9e8; border-radius: 10px; padding: 12px; }
         .review-row label { display: block; margin-bottom: 8px; }
         .review-row input { display: block; width: 100%; }
+        .frame-suggestion { display: grid; gap: 4px; background: #eaf3ff; border: 1px solid #b7d0f0; border-radius: 8px; padding: 10px; margin: 8px 0 12px; }
+        .frame-suggestion strong { font-size: 1.12rem; overflow-wrap: anywhere; }
+        .frame-suggestion button { justify-self: start; margin-top: 4px; }
         .review-card { padding: 16px; }
         .review-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 10px; }
         .review-card dd { margin: 0; overflow-wrap: anywhere; }
@@ -76,20 +81,32 @@
             {% elif review.state == 'sending' %}
                 <p class="ui-notice ui-notice--warning">Нужно подтвердить результат предыдущей отправки.</p>
             {% else %}
-                <form class="management-form" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
+                <form class="management-form review-form" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="check">
                     <div class="review-row">
                         {% for prefix, label, bike in [('old', 'Забрали', bikes[0]), ('new', 'Отдали', bikes[1])] %}
                         {% set original = record.original.data[prefix ~ '_data'] %}
                         {% set found = review.suggestions[loop.index0] if review.suggestions else {} %}
+                        {% set different_frame = found.serial and (found.serial|upper|replace(' ', '') != (bike.serial or '')|upper|replace(' ', '')) %}
                         <fieldset>
                             <legend>{{ label }}</legend>
                             <p><small>Мастер указал: {{ original.serial or '—' }} / {{ original.gos or '—' }} / {{ original.iot or '—' }}</small></p>
-                            {% if review.issues and found %}
-                                <p><small>В рабочем учёте по IoT: {{ found.serial or '—' }} / {{ found.gos or '—' }} / {{ found.iot or '—' }}. {{ review.comparison[loop.index0] }}</small></p>
+                            {% if review.issues and different_frame %}
+                                <div class="frame-suggestion">
+                                    <span>Рама из реестра по IoT {{ found.iot }}</span>
+                                    <strong>{{ found.serial }}</strong>
+                                    {% if review.comparison %}<small>{{ review.comparison[loop.index0] }}</small>{% endif %}
+                                    <small>Госномер в реестре {{ found.gos or 'не указан' }}</small>
+                                    <button type="button" data-frame-suggestion="{{ found.serial }}">Подставить раму</button>
+                                    <small data-frame-status role="status"></small>
+                                </div>
+                            {% elif review.issues and found %}
+                                <p><small>По IoT {{ found.iot }} в реестре указан госномер {{ found.gos or '—' }}.</small></p>
+                            {% elif review.issues and review.suggestions %}
+                                <p><small>По указанному IoT однозначную раму подобрать не удалось.</small></p>
                             {% endif %}
-                            <label>Рама <input name="{{ prefix }}_serial" value="{{ bike.serial or '' }}" maxlength="80"></label>
+                            <label>Рама <input name="{{ prefix }}_serial" value="{{ bike.serial or '' }}" maxlength="80" data-frame-input></label>
                             <label>Госномер <input name="{{ prefix }}_gos" value="{{ bike.gos or '' }}" maxlength="80"></label>
                             <label>IoT <input name="{{ prefix }}_iot" value="{{ bike.iot or '' }}" maxlength="80"></label>
                         </fieldset>
@@ -143,5 +160,14 @@
         <p>{{ 'Отправленных замен пока нет.' if sent else 'Замен на сверку пока нет.' }}</p>
     {% endif %}
 </main>
+<script>
+    document.querySelectorAll('[data-frame-suggestion]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            var group = button.closest('fieldset');
+            group.querySelector('[data-frame-input]').value = button.dataset.frameSuggestion;
+            group.querySelector('[data-frame-status]').textContent = 'Рама подставлена. Нажмите «Проверить по реестру».';
+        });
+    });
+</script>
 </body>
 </html>

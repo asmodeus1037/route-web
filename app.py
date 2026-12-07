@@ -8928,7 +8928,10 @@ def frame_comparison(entered, actual):
     total = max(len(entered), len(actual))
     different = [str(i + 1) for i in range(total) if entered[i:i + 1] != actual[i:i + 1]]
     units = 'цифр' if entered.isdigit() and actual.isdigit() else 'символов'
-    return f'Совпало {total - len(different)} из {total} {units}. Отличаются позиции: {", ".join(different)}.'
+    comparison = f'Совпало {total - len(different)} из {total} {units}.'
+    if different:
+        comparison += f' Отличаются позиции: {", ".join(different)}.'
+    return comparison
 
 
 def check_replacement_bikes(inventory, bikes):
