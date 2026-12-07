@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Сверка замен</title>
+    <link rel="stylesheet" href="/static/css/page-caret.css">
+    <link rel="stylesheet" href="/static/css/admin.css">
+    <link rel="stylesheet" href="/static/css/management.css">
+    <link rel="stylesheet" href="/static/css/ui.css?v=1">
+    <style>
+        .review-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+        .review-row fieldset { margin: 0; min-width: 0; }
+        .review-row label { display: block; margin-bottom: 8px; }
+        .review-row input { display: block; width: 100%; }
+        .review-card { padding: 16px; }
+        .review-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 10px; }
+        .review-card dd { margin: 0; overflow-wrap: anywhere; }
+        .review-card h2 { margin-top: 0; }
+        .review-action { margin-top: 12px; }
+    </style>
+</head>
+<body class="ui ui-admin-page">
+<main class="container">
+    <p><a href="{{ url_for('admin_replacements') if detail else url_for('admin_panel') }}">← {{ 'Все замены' if detail else 'В админку' }}</a></p>
+    <h1>Сверка замен</h1>
+    {% set management_section = 'field' %}{% include 'management_nav.html' %}
+    {% if not detail and not unavailable %}
+        <p><a class="btn btn-view" href="{{ url_for('admin_replacements') }}">На сверке</a>
+        <a class="btn btn-view" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a></p>
+    {% endif %}
+    {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
+    {% if unavailable %}
+        <p class="ui-notice ui-notice--warning">Журнал сверки сейчас недоступен. Обновите страницу через несколько секунд.</p>
+    {% elif detail %}
+        {% set record = records[0] %}
+        {% set task = record.task %}
+        {% set data = task.data %}
+        {% set review = record.review %}
+        {% set bikes = review.bikes or [data.old_data, data.new_data] %}
+        <section class="management-card review-card">
+            <h2>{{ data.kind or 'Эвакуация' }} · {{ task.uid }}</h2>
+            <p>{{ data.date or '—' }} · {{ data.master }} · ДС {{ data.darks_number }} {{ data.address }}</p>
+            {% if data.reason %}<p>{{ data.reason }}</p>{% endif %}
+            {% if data.evacuation_delivery %}
+                <p>Журнал Транзита: {{ 'отправлено' if 'report' in task.get('delivery_steps', []) else 'сервер отправляет автоматически' }}.</p>
+            {% endif %}
+            {% if review.issues %}
+                <ul class="ui-notice ui-notice--warning">{% for issue in review.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+            {% endif %}
+            {% if record.sent %}
+                <p class="ui-notice">Отправлено в Google · строка {{ review.row }} · {{ review.sent_by }}</p>
+                <a class="btn btn-view" href="{{ sheet_url }}&amp;range=A{{ review.row }}">Открыть строку в «Замены вело»</a>
+                <dl>
+                    <dt>Забрали</dt><dd>{{ review.checked[0].serial }} / {{ review.checked[0].gos }} / {{ review.checked[0].iot }}</dd>
+                    <dt>Отдали</dt><dd>{{ review.checked[1].serial }} / {{ review.checked[1].gos }} / {{ review.checked[1].iot }}</dd>
+                </dl>
+            {% elif review.state == 'sending' %}
+                <p class="ui-notice ui-notice--warning">Нужно подтвердить результат предыдущей отправки.</p>
+            {% else %}
+                <form class="management-form" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="check">
+                    <div class="review-row">
+                        {% for prefix, label, bike in [('old', 'Забрали', bikes[0]), ('new', 'Отдали', bikes[1])] %}
+                        {% set original = record.original.data[prefix ~ '_data'] %}
+                        {% set found = review.suggestions[loop.index0] if review.suggestions else {} %}
+                        <fieldset>
+                            <legend>{{ label }}</legend>
+                            <p><small>Мастер указал: {{ original.serial or '—' }} / {{ original.gos or '—' }} / {{ original.iot or '—' }}</small></p>
+                            {% if review.issues and found %}
+                                <p><small>В рабочем учёте по IoT: {{ found.serial or '—' }} / {{ found.gos or '—' }} / {{ found.iot or '—' }}. {{ review.comparison[loop.index0] }}</small></p>
+                            {% endif %}
+                            <label>Рама <input name="{{ prefix }}_serial" value="{{ bike.serial or '' }}" maxlength="80"></label>
+                            <label>Госномер <input name="{{ prefix }}_gos" value="{{ bike.gos or '' }}" maxlength="80"></label>
+                            <label>IoT <input name="{{ prefix }}_iot" value="{{ bike.iot or '' }}" maxlength="80"></label>
+                        </fieldset>
+                        {% endfor %}
+                    </div>
+                    <label>Комментарий к сверке <textarea name="notes" maxlength="500">{{ review.notes or '' }}</textarea></label>
+                    <button class="btn btn-view" type="submit">Проверить по реестру</button>
+                </form>
+            {% endif %}
+            {% if not record.sent and review.state in ('checked', 'sending') %}
+                <form class="review-action" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="send">
+                    <input type="hidden" name="version" value="{{ review.version }}">
+                    <button class="btn btn-primary" type="submit">{{ 'Повторить отправку' if review.state == 'sending' else 'Отправить в «Замены вело»' }}</button>
+                </form>
+            {% endif %}
+            {% if review.history %}
+                <details>
+                    <summary>История сверки</summary>
+                    <ul>
+                    {% for event in review.history|reverse %}
+                        <li>{{ event.at[:16]|replace('T', ' ') }} · {{ event.actor }} · {{ 'были расхождения' if event.issues else 'проверка пройдена' }}{% if event.notes %} · {{ event.notes }}{% endif %}</li>
+                    {% endfor %}
+                    </ul>
+                </details>
+            {% endif %}
+        </section>
+    {% elif records %}
+        <div class="ui-table-scroll">
+        <table>
+            <thead><tr><th>Заявка</th><th>Мастер</th><th>Даркстор</th><th>Забрали</th><th>Отдали</th><th>Статус</th></tr></thead>
+            <tbody>
+            {% for record in records %}
+                {% set task = record.task %}
+                {% set data = task.data %}
+                {% set bikes = record.review.bikes or [data.old_data, data.new_data] %}
+                <tr>
+                    <td><a href="{{ url_for('admin_replacements', uid=task.uid) }}">{{ task.uid }}</a><br>{{ data.kind or 'Эвакуация' }} · {{ data.date }}</td>
+                    <td>{{ data.master }}</td><td>{{ data.darks_number }} {{ data.address }}</td>
+                    {% for bike in bikes %}<td>{{ bike.gos or '—' }}<br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
+                    <td>{{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+    {% else %}
+        <p>{{ 'Отправленных замен пока нет.' if sent else 'Замен на сверку пока нет.' }}</p>
+    {% endif %}
+</main>
+</body>
+</html>

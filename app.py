@@ -1142,22 +1142,6 @@ def load_bike_rows(max_age=600):
     _bike_rows_cache['ts'] = now_ts
     return _bike_rows_cache['rows']
 
-def frame_numbers():
-    rows = load_bike_rows()
-    header = [str(cell or '').strip().lower() for cell in (rows[0] if rows else [])]
-    index = 0
-    for cell_index, title in enumerate(header):
-        if 'рам' in title or 'серийн' in title:
-            index = cell_index
-            break
-    found = set()
-    for row in rows[1:]:
-        raw = row[index] if len(row) > index else ''
-        key = re.sub(r'\s+', '', str(raw or ''))
-        if key:
-            found.add(key)
-    return found
-
 def bike_lookup():
     now_ts = time.time()
     if _bike_lookup_cache['by_dark_gos'] and now_ts - _bike_lookup_cache['ts'] < 600:
@@ -3291,9 +3275,6 @@ def deliver_queued_evacuations(tasks, journal_ready=True):
         if not journal_ready:
             blocked.add(uid)
             continue
-        if task.get('needs_review'):
-            blocked.add(uid)
-            continue
         if attempted >= 2 or time.time() < (task.get('delivery_retry_at') or 0):
             blocked.add(uid)
             continue
@@ -3302,9 +3283,6 @@ def deliver_queued_evacuations(tasks, journal_ready=True):
             with data_file_lock('replacement'):
                 mark_swap_done(uid)
                 write_evacuation_to_sheet(task)
-        except ValueError as exc:
-            update_delivery_task(task['qid'], delivery_error=str(exc)[:240], needs_review=True)
-            blocked.add(uid)
         except Exception as exc:
             update_delivery_task(task['qid'], delivery_error=str(exc)[:240],
                                  delivery_retry_at=time.time() + 60)
@@ -3377,9 +3355,10 @@ def flush_queue_locked():
                 _save_queue(queue_data)
             for task in delivered_evacuations:
                 data = task['data']
-                threading.Thread(target=notify_evacuation_accepted,
-                                 args=(data['darks_number'], data.get('old_data', {}).get('gos') or task['uid'],
-                                       task['uid'], data['master']), daemon=True).start()
+                if task.get('type') == 'evacuation_and_replace':
+                    threading.Thread(target=notify_evacuation_accepted,
+                                     args=(data['darks_number'], data.get('old_data', {}).get('gos') or task['uid'],
+                                           task['uid'], data['master']), daemon=True).start()
             logger.info(f"✅ Очередь записана и очищена: {len(taken)}, новых строк отчёта: {len(fresh)}")
             return len(fresh)
         except Exception as exc:
@@ -5334,20 +5313,18 @@ def master_gai_done(name, uid):
                     break
         except Exception as exc:
             logger.warning(f'Старый велосипед ГАИ в базе не нашёлся: {exc}')
-    try:
-        with data_file_lock('replacement'):
-            append_bike_swap(
-                ticket.get('address') or '',
-                ticket.get('darks') or '',
-                old_data,
-                {'serial': new_data['serial'], 'gos': new_data['gos'], 'iot': new_data['iot']},
-                name,
-                uid,
-                'ГАИ',
-            )
-    except Exception as exc:
-        logger.warning(f'Замена ГАИ в «Замены вело» не записалась: {exc}')
     date = get_msk_now().strftime('%d.%m.%Y')
+    try:
+        db.evacuation_journal_save({
+            'uid': uid, 'qid': f'{time.time():.6f}-{uid}', 'data': {
+                'kind': 'ГАИ', 'master': name, 'darks_number': ticket.get('darks') or '',
+                'address': ticket.get('address') or '', 'date': date,
+                'old_data': old_data, 'new_data': new_data, 'reason': 'Замена ГАИ',
+            },
+        }, create=True, review_only=True)
+    except Exception as exc:
+        logger.warning('Замена ГАИ не сохранена: %s', type(exc).__name__)
+        return jsonify({'success': False, 'error': 'Сервер пока не сохранил замену. Повторите отправку.'}), 503
     company = ticket.get('company') or 'Vanta'
     with_akb = ticket.get('akb_mode') == 'с'
     link = ''
@@ -6779,14 +6756,6 @@ def admin_history_hide_dispute(uid):
         save_ops(items)
     return jsonify({'success': True})
 
-def evacuation_can_correct(task):
-    return (task.get('data', {}).get('evacuation_delivery') and not task.get('delivery_steps')
-            and (task.get('needs_review') or (task.get('delivery_error') or '').startswith(
-                ('В «Общее» нужен один велосипед', 'Забрали: рама', 'Отдали: рама',
-                 'Забрали: IoT', 'Отдали: IoT')
-            )))
-
-
 def pending_delivery_rows():
     queue_data = _load_queue()
     try:
@@ -6803,14 +6772,13 @@ def pending_delivery_rows():
             'kind': 'Эвакуация' if data.get('evacuation_delivery') else 'Заявка',
             'master': data.get('master') or '',
             'uid': task.get('uid') or '',
-            'what': 'Нужна сверка' if evacuation_can_correct(task) else report_label(task),
-            'note': task.get('delivery_error') or data.get('parts') or data.get('reason') or data.get('detail') or '',
+            'what': 'Запись в журнал эвакуаций' if data.get('evacuation_delivery') else report_label(task),
+            'note': task.get('delivery_error') if data.get('evacuation_delivery') and not task.get('needs_review')
+                    else data.get('parts') or data.get('reason') or data.get('detail') or '',
             'bikes': [
                 ' / '.join(str(data[key].get(field) or '—') for field in ('serial', 'gos', 'iot'))
                 for key in ('old_data', 'new_data') if data.get('evacuation_delivery')
             ],
-            'edit_id': task.get('qid') if evacuation_can_correct(task) else '',
-            'bike_data': [data.get(key, {}) for key in ('old_data', 'new_data')],
         })
     for row in pending_shift_items():
         item = row.get('item') or {}
@@ -6843,24 +6811,9 @@ def admin_pending():
         except Exception as exc:
             error = 'Google не принял: ' + str(exc)[:240]
     rows, last_error, last_at = pending_delivery_rows()
-    if any(row.get('edit_id') for row in rows):
-        try:
-            inventory = load_removal_sheet().get('A:J')
-            for row in rows:
-                if row.get('edit_id'):
-                    row['suggested_frames'] = [
-                        suggested_evacuation_frame(inventory, bike) for bike in row['bike_data']
-                    ]
-                    row['frame_comparison'] = [
-                        frame_comparison(bike.get('serial'), frame)
-                        for bike, frame in zip(row['bike_data'], row['suggested_frames'])
-                    ]
-        except Exception as exc:
-            logger.warning('Подсказки для сверки эвакуации: %s', type(exc).__name__)
     if not error and last_error and rows:
         error = last_error
-    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
-                           correction_csrf=csrf_token(), open_correction=request.args.get('correction', ''))
+    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at)
 
 
 @app.post('/admin/pending/evacuation')
@@ -6868,66 +6821,8 @@ def admin_pending():
 def correct_pending_evacuation():
     if session.get('role') != 'admin':
         abort(403)
-    if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
-        abort(403)
-    qid = request.form.get('qid', '')[:160]
-    back = url_for('admin_pending', correction=qid)
-    bikes = {key + '_data': {field: request.form.get(key + '_' + field, '').strip()
-                             for field in ('serial', 'gos', 'iot')} for key in ('old', 'new')}
-    notes = request.form.get('notes', '').strip() or 'Подтверждена сверка рам и IoT с рабочим учётом'
-    if any(not value or len(value) > 80 for bike in bikes.values() for value in bike.values()) or len(notes) > 500:
-        flash('Заполните раму, госномер и IoT для обоих велосипедов.')
-        return redirect(back)
-    for bike in bikes.values():
-        bike.update(serial=re.sub(r'\s+', '', bike['serial']).upper(), gos=normalize_gos(bike['gos']),
-                    iot=ensure_iot_prefix(normalize_iot(bike['iot'])))
-    if any(not value for bike in bikes.values() for value in bike.values()):
-        flash('Проверьте номер рамы, госномер и IoT.')
-        return redirect(back)
-    try:
-        old, new = canonical_evacuation_bikes(load_removal_sheet().get('A:J'), bikes['old_data'], bikes['new_data'], confirm=True)
-        bikes = {'old_data': old, 'new_data': new}
-        with data_file_lock('queue-flush', blocking=False) as acquired:
-            if not acquired:
-                flash('Сервер отправляет очередь. Повторите исправление через несколько секунд.')
-                return redirect(back)
-            with data_file_lock('queue'):
-                queue_data = _load_queue()
-                restore_evacuation_queue(queue_data)
-                task = next((item for item in queue_data['tasks'] if item.get('qid') == qid), None)
-                data = (task or {}).get('data') or {}
-                if not task or not evacuation_can_correct(task):
-                    flash('Статус отправки уже изменился. Проверьте очередь.')
-                    return redirect(back)
-                record = {'uid': task['uid'], 'qid': qid, 'actor': session.get('master_login'),
-                          'at': get_msk_now().isoformat(), 'reason': notes, 'before': {key: data[key] for key in bikes},
-                          'after': bikes}
-                with open(os.path.join(CACHE_DIR, 'evacuation_corrections.jsonl'), 'a', encoding='utf-8') as journal:
-                    journal.write(json.dumps(record, ensure_ascii=False) + '\n')
-                    journal.flush()
-                    os.fsync(journal.fileno())
-                data.update(bikes, confirmed_identity=True, review=record)
-                data.pop('verified_bikes', None)
-                task.update(delivery_error='', delivery_retry_at=0, needs_review=False)
-                db.evacuation_journal_save(task)
-                _save_queue(queue_data)
-        try:
-            flush_queue()
-        except Exception as exc:
-            logger.warning('Отправка исправленной эвакуации: %s', type(exc).__name__)
-        pending = next((item for item in _load_queue()['tasks'] if item.get('qid') == qid), None)
-        if pending is None:
-            flash('Эвакуация записана в таблицы.')
-        elif pending.get('delivery_error'):
-            flash('Исправление сохранено. Отправка пока не завершилась. ' + pending['delivery_error'])
-        else:
-            flash('Исправление сохранено. Сервер продолжит отправку.')
-    except ValueError as exc:
-        flash(str(exc))
-    except Exception as exc:
-        logger.warning('Исправление эвакуации: %s', type(exc).__name__)
-        flash('Не удалось сверить или сохранить исправление. Попробуйте позже.')
-    return redirect(back)
+    return redirect(url_for('admin_replacements'), code=303)
+
 
 def split_part_names(text):
     raw = str(text or '').strip()
@@ -8780,79 +8675,73 @@ def last_swap_row(sheet, columns):
                 if any(str(cell).strip() for cell in row)), default=1)
 
 
-def append_bike_swap(address, darks_number, old_data, new_data, master='', uid='', kind='Эвакуация',
-                     require_delivery=False):
+def swap_accepted_at(task):
     try:
-        book = get_gspread_client().open_by_key(REPLACEMENT_BOOK_ID)
-    except Exception as e:
-        text = str(e).lower()
-        if '403' in text or 'permission' in text:
-            raise RuntimeError('Нет доступа к таблице замен. Откройте её для route-cache@telegramsenderbot.iam.gserviceaccount.com') from e
-        raise
-    sheet = None
-    for item in book.worksheets():
-        title = (item.title or '').strip().lower()
-        try:
-            gid = int(item.id)
-        except Exception:
-            gid = item.id
-        if title == 'замены вело' or gid == REPLACEMENT_GID:
-            sheet = item
-            break
-    if sheet is None:
-        names = ', '.join(item.title for item in book.worksheets())
-        raise RuntimeError(f'Лист «Замены вело» не найден. В файле есть: {names}')
+        return datetime.fromtimestamp(float(task['qid'].split('-', 1)[0]), MSK)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return get_msk_now()
+
+
+def swap_sheet():
+    return get_gspread_client().open_by_key(REPLACEMENT_BOOK_ID).get_worksheet_by_id(REPLACEMENT_GID)
+
+
+def swap_sheet_values(old_data, new_data):
+    return [bike[field] for bike in (old_data, new_data) for field in ('serial', 'gos', 'iot')]
+
+
+def existing_reviewed_swap(sheet, task, bikes):
+    target = existing_swap_row(sheet, task['uid'], 19)
+    if target is None:
+        return None, False
+    return target, verified_swap_sheet_row(sheet, task, bikes, target)
+
+
+def verified_swap_sheet_row(sheet, task, bikes, target):
+    rows = sheet.get(f'A{target}:T{target}')
+    row = rows[0] if rows else []
+    def identity(fields):
+        serial, gos, iot = fields
+        return re.sub(r'\s+', '', serial).upper(), act_bike_key(gos), ensure_iot_prefix(normalize_iot(iot))
+    if (_sheet_cell(row, 2) != str(task['data']['darks_number'])
+            or identity([_sheet_cell(row, index) for index in range(3, 6)]) != identity(swap_sheet_values(*bikes)[:3])
+            or identity([_sheet_cell(row, index) for index in range(6, 9)]) != identity(swap_sheet_values(*bikes)[3:])):
+        raise ValueError(f'В «Замены вело», строка {target}, уже есть запись с этим ID и другими данными. Сверьте её перед повтором.')
+    done = (_sheet_cell(row, 9).casefold() == 'обработано'
+            or _sheet_cell(row, 16).casefold() == 'обработано скриптом')
+    ready = _sheet_cell(row, 16).casefold() == 'применить' and all(
+        _sheet_cell(row, i) == bike['serial'] for i, bike in zip((10, 11), bikes))
+    return _sheet_cell(row, 18) == str(task['uid']) and (done or ready)
+
+
+def append_bike_swap(sheet, task, bikes, target=None, notes=''):
+    uid, data = task['uid'], task['data']
     if sheet.col_count < 20:
         sheet.add_cols(20 - sheet.col_count)
     if not (sheet.acell('R1').value or '').strip():
         sheet.update('R1:T1', [['Мастер', 'ID заявки', 'Тип']], value_input_option='RAW')
-    target = existing_swap_row(sheet, uid, 19)
+    ranges = []
     if target is None:
         target = last_swap_row(sheet, 'A:I') + 1
         if target > sheet.row_count:
             sheet.add_rows(target - sheet.row_count)
-        sheet.batch_update([
-            {'range': f'A{target}:I{target}', 'values': [[
-                get_msk_now().strftime('%d.%m.%Y %H:%M:%S'),
-                address or '',
-                str(darks_number or ''),
-                (old_data or {}).get('serial', ''),
-                (old_data or {}).get('gos', ''),
-                (old_data or {}).get('iot', ''),
-                (new_data or {}).get('serial', ''),
-                (new_data or {}).get('gos', ''),
-                (new_data or {}).get('iot', ''),
-            ]]},
-            {'range': f'R{target}:T{target}', 'values': [[master or '', uid or '', kind]]},
-        ], value_input_option='RAW')
-    try:
-        known = frame_numbers() if not require_delivery else {str(bike.get('serial', '')).strip()
-                                                             for bike in (old_data, new_data)}
-        taken_key = re.sub(r'\s+', '', str((old_data or {}).get('serial') or ''))
-        given_key = re.sub(r'\s+', '', str((new_data or {}).get('serial') or ''))
-        taken_cell = (old_data or {}).get('serial', '') if taken_key and taken_key in known else 'Не найден в базе'
-        given_cell = (new_data or {}).get('serial', '') if given_key and given_key in known else 'Не найден в базе'
-        mark = 'Применить' if taken_cell != 'Не найден в базе' and given_cell != 'Не найден в базе' else 'Ждет уточнения'
-        sheet.batch_update([
-            {'range': f'K{target}:L{target}', 'values': [[taken_cell, given_cell]]},
-            {'range': f'Q{target}', 'values': [[mark]]},
-        ], value_input_option='USER_ENTERED')
-    except Exception as exc:
-        if require_delivery:
-            raise
-        logger.warning(f'Серийные номера или «Применить» в строку {target} не встали: {exc}')
-    logger.info(f"✅ Замена записана в «{sheet.title}», строка {target}, даркстор {darks_number}")
-    db.mirror_replacement({
-        'uid': uid,
-        'master': master,
-        'darks': darks_number,
-        'address': address,
-        'kind': kind,
-        'old': old_data or {},
-        'new': new_data or {},
-    })
+        ranges.append({'range': f'A{target}:I{target}', 'values': [[
+            swap_accepted_at(task).strftime('%d.%m.%Y %H:%M:%S'),
+            data.get('address') or '', str(data['darks_number']), *swap_sheet_values(*bikes),
+        ]]})
+    reason = '\n'.join(filter(None, (data.get('reason'), notes)))
+    kind = data.get('kind') or 'Эвакуация'
+    ranges.extend([
+        {'range': f'K{target}:L{target}', 'values': [[bike['serial'] for bike in bikes]]},
+        {'range': f'P{target}:T{target}', 'values': [[reason, 'Применить', data['master'], uid, kind]]},
+    ])
+    sheet.batch_update(ranges, value_input_option='RAW')
+    db.mirror_replacement({'uid': uid, 'master': data['master'], 'darks': data['darks_number'],
+                           'address': data.get('address'), 'kind': kind, 'old': bikes[0], 'new': bikes[1]})
+    return target
 
-def write_swap_report(uid, master, darks, address, old_data, new_data, kind):
+
+def write_swap_report(uid, master, darks, address, old_data, new_data, kind, accepted_at=None):
     sheet_client = get_sheet_client()
     try:
         sheet = sheet_client.worksheet('Эвакуация Транзит')
@@ -8873,7 +8762,7 @@ def write_swap_report(uid, master, darks, address, old_data, new_data, kind):
     if target > sheet.row_count:
         sheet.add_rows(target - sheet.row_count)
     bikes = [bike.get(field, '') for bike in (old_data, new_data) for field in ('serial', 'gos', 'iot')]
-    now = get_msk_now().strftime('%Y-%m-%d %H:%M:%S')
+    now = (accepted_at or get_msk_now()).strftime('%Y-%m-%d %H:%M:%S')
     if kind == 'Эвакуация':
         values = [now, master, uid, address, darks, *bikes, kind]
     else:
@@ -8885,33 +8774,31 @@ def write_swap_report(uid, master, darks, address, old_data, new_data, kind):
     ], value_input_option='RAW')
 
 
-def write_transit_replacement(uid, master_name, darks_number, address, old_data, new_data):
-    append_bike_swap(address, darks_number, old_data, new_data, master_name, uid, 'Замена')
-    write_swap_report(uid, master_name, darks_number, address, old_data, new_data, 'Замена')
-    export_removal_reason(old_data, evacuation_reason(find_cached_ticket(uid) or {'desc': 'Замена'}))
-
-
 @app.route('/master/transit/replace', methods=['POST'])
 @login_required
 def transit_replace():
     data = request.json or {}
-    uid = data.get('uid')
-    master_name = data.get('master')
-    darks_number = data.get('darks_number')
-    address = data.get('address', '')
-    old_data = data.get('old_data', {})
-    new_data = data.get('new_data', {})
-    if not uid or not master_name or not darks_number:
+    uid, master, darks = (data.get(key) for key in ('uid', 'master', 'darks_number'))
+    if not uid or not master or not darks:
         return jsonify({'success': False, 'error': 'Недостаточно данных'}), 400
+    if session.get('master_name') != master:
+        return jsonify({'success': False, 'error': 'Доступ запрещён'}), 403
     try:
-        with data_file_lock('replacement'):
+        with data_file_lock('evacuation-accept'):
             if not swap_already_done(uid):
-                write_transit_replacement(uid, master_name, darks_number, address, old_data, new_data)
-                close_replacement(uid, master_name, darks_number, 'transit_replace', 'Заменен')
-        return jsonify({'success': True, 'message': 'Замена выполнена'})
-    except Exception as e:
-        logger.error(f"Ошибка замены велосипеда: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+                ticket = find_cached_ticket(uid) or {}
+                close_replacement(uid, master, darks, 'transit_replace', 'Заменен', {
+                    'evacuation_delivery': True, 'kind': 'Замена',
+                    'address': ticket.get('address') or data.get('address', ''),
+                    'old_data': data.get('old_data') or {}, 'new_data': data.get('new_data') or {},
+                    'reason': evacuation_reason(ticket or {'desc': 'Замена'}),
+                    'date': get_msk_now().strftime('%d.%m.%Y'),
+                })
+        return jsonify({'success': True, 'message': 'Замена принята'})
+    except Exception as exc:
+        logger.warning('Замена Транзита не сохранена: %s', type(exc).__name__)
+        return jsonify({'success': False, 'error': 'Сервер пока не сохранил замену. Повторите отправку.'}), 503
+
 
 # ============================================================
 # ФУНКЦИИ ДЛЯ ЭВАКУАЦИИ
@@ -8986,32 +8873,6 @@ def evacuation_identity_matches(rows, bike):
     return serial_col, by_frame, by_module
 
 
-def suggested_evacuation_frame(rows, bike):
-    serial_col, by_frame, by_module = evacuation_identity_matches(rows, bike)
-    if by_frame or len(by_module) != 1:
-        return ''
-    candidate = _sheet_cell(rows[by_module[0] - 1], serial_col)
-    if not candidate:
-        return ''
-    _, checked_frame, _ = evacuation_identity_matches(rows, {**bike, 'serial': candidate})
-    return candidate if checked_frame == by_module else ''
-
-
-def verified_evacuation_rows(rows, old_data, new_data):
-    matched = []
-    for label, bike in (('Забрали', old_data), ('Отдали', new_data)):
-        _, by_frame, by_module = evacuation_identity_matches(rows, bike)
-        if len(by_frame) != 1 or by_frame != by_module:
-            candidate = suggested_evacuation_frame(rows, bike)
-            if candidate:
-                raise ValueError(f'{label}: IoT {bike["iot"]} числится за рамой {candidate}. Введено {bike["serial"]}.')
-            raise ValueError(f'{label}: рама {bike["serial"]} и IoT {bike["iot"]} должны однозначно совпадать в «Общее».')
-        matched.append(by_frame[0])
-    if matched[0] == matched[1]:
-        raise ValueError('Для замены нужны две разные рамы.')
-    return matched
-
-
 def frame_comparison(entered, actual):
     entered, actual = (re.sub(r'\s+', '', str(value or '')).upper() for value in (entered, actual))
     if not entered or not actual or not entered.strip('0'):
@@ -9022,150 +8883,142 @@ def frame_comparison(entered, actual):
     return f'Совпало {total - len(different)} из {total} {units}. Отличаются позиции: {", ".join(different)}.'
 
 
-def canonical_evacuation_bikes(rows, old_data, new_data, confirm=False):
-    old_pos, new_pos = verified_evacuation_rows(rows, old_data, new_data)
-    indexes = [sheet_col(rows[0], columns, -1) for columns in
+def check_replacement_bikes(rows, bikes):
+    indexes = [sheet_col(rows[0] if rows else [], columns, -1) for columns in
                (['s/n', 'номер рамы'], ['гос', 'гос номер', 'госномер'], ['iot', 'номер iot'])]
     if min(indexes) < 0:
         raise ValueError('В «Общее» не найдены колонки рамы, госномера и IoT.')
+    issues, suggestions, matches, checked = [], [], [], []
+    for label, bike in zip(('Забрали', 'Отдали'), bikes):
+        _, by_frame, by_module = evacuation_identity_matches(rows, bike)
+        position = by_module[0] if len(by_module) == 1 else None
+        actual = {}
+        if position:
+            serial, gos, iot = (_sheet_cell(rows[position - 1], index) for index in indexes)
+            actual = {'serial': serial, 'gos': gos.upper(), 'iot': ensure_iot_prefix(normalize_iot(iot))}
+        suggestions.append(actual)
+        matches.append(position)
+        checked.append(actual.copy())
+        if not position or len(by_frame) != 1 or by_frame != by_module:
+            issues.append(f'{label}: рама и IoT должны однозначно совпадать в листе «Общее».')
+            continue
+        supplied_plate = act_bike_key(bike['gos'])
+        previous_plate = act_bike_key(checked[0].get('gos', ''))
+        if label == 'Отдали' and not actual['gos'] and supplied_plate and supplied_plate == previous_plate:
+            checked[1]['gos'] = checked[0]['gos']
+            continue
+        if not supplied_plate.strip('0') or supplied_plate != act_bike_key(actual['gos']):
+            issues.append(f'{label}: в «Общее» госномер {actual["gos"] or "не указан"}, введено {bike["gos"] or "—"}.')
+    if matches[0] is not None and matches[0] == matches[1]:
+        issues.append('«Забрали» и «Отдали» должны быть двумя разными велосипедами.')
+    return checked, issues, suggestions
 
-    def canonical(position):
-        serial, gos, iot = (_sheet_cell(rows[position - 1], index) for index in indexes)
-        return {'serial': serial, 'gos': gos.upper(), 'iot': ensure_iot_prefix(normalize_iot(iot))}
 
-    old, new = canonical(old_pos), canonical(new_pos)
-    def plate(value):
-        return normalize_gos(value).translate(str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX'))
-
-    if not plate(old['gos']).strip('0'):
-        raise ValueError('Забрали: госномер отсутствует в рабочем учёте.')
-    if not new['gos'] and plate(new_data.get('gos')) == plate(old['gos']):
-        new['gos'] = old['gos']
-    if not plate(new['gos']).strip('0'):
-        raise ValueError('Отдали: госномер отсутствует в учёте. Если перенесли табличку, укажите номер забранного велосипеда.')
-    if not confirm:
-        for label, supplied, actual in (('Забрали', old_data, old), ('Отдали', new_data, new)):
-            if plate(supplied.get('gos')) != plate(actual['gos']):
-                raise ValueError(f'{label}: госномер в учёте {actual["gos"]}, в заявке {supplied.get("gos") or "—"}.')
-    return old, new
-
-
-def export_removal_reason(old_data, reason, date=None, confirmed_replacement=None):
-    """Записывает причину эвакуации в столбец J."""
+@app.get('/admin/replacements')
+@login_required
+def admin_replacements():
+    if session.get('role') != 'admin':
+        abort(403)
+    uid = request.args.get('uid', '')
+    sent = request.args.get('sent') == '1'
     try:
-        sheet = load_removal_sheet()
-        rows = sheet.get('A:J')
-        if len(rows) < 2:
-            if date:
-                raise RuntimeError('Лист «Общее» пустой')
-            logger.warning('Лист «Общее» пустой')
-            return
-        header = [str(cell or '').lower() for cell in rows[0]]
+        records = db.replacement_reviews(uid or None, sent=sent)
+    except Exception as exc:
+        logger.warning('Журнал сверки замен: %s', type(exc).__name__)
+        return render_template('admin_replacements.html', records=[], unavailable=True), 503
+    if uid and not records:
+        abort(404)
+    return render_template('admin_replacements.html', records=records, detail=bool(uid), csrf=csrf_token(), sent=sent,
+                           sheet_url=f'https://docs.google.com/spreadsheets/d/{REPLACEMENT_BOOK_ID}/edit#gid={REPLACEMENT_GID}')
 
-        def columns(needles):
-            found = [index for index, title in enumerate(header) if any(needle in title for needle in needles)]
-            return found
 
-        iot_cols = columns(['iot', 'айот', 'иот'])
-        gos_cols = columns(['гос'])
-        if date and (not iot_cols or not gos_cols):
-            raise RuntimeError('В «Общее» не найдены колонки IoT и госномера')
-        width = max(len(row) for row in rows)
-        if not iot_cols:
-            iot_cols = list(range(width))
-        if not gos_cols:
-            gos_cols = list(range(width))
-        iot_key = normalize_iot((old_data or {}).get('iot')).lower()
-        iot_tail_key = iot_tail((old_data or {}).get('iot')) if iot_key else ''
-        gos_key = normalize_gos((old_data or {}).get('gos'))
-
-        def cell_match(row, indexes, kind):
-            for index in indexes:
-                if index >= len(row):
-                    continue
-                raw = row[index]
-                if kind == 'iot':
-                    cell_iot = normalize_iot(raw)
-                    if date:
-                        cell_iot = ensure_iot_prefix(cell_iot)
-                    if iot_key and cell_iot == iot_key:
-                        return True
-                    if not date and iot_tail_key and len(iot_tail_key) >= 3 and iot_tail(raw) == iot_tail_key:
-                        return True
-                elif gos_key and normalize_gos(raw) == gos_key:
-                    return True
-            return False
-
-        both = None
-        only_iot = None
-        for index, row in enumerate(rows[1:], start=2):
-            has_iot = cell_match(row, iot_cols, 'iot')
-            has_gos = cell_match(row, gos_cols, 'gos')
-            if has_iot and has_gos and both is None:
-                both = index
-                break
-            if has_iot and only_iot is None:
-                only_iot = index
-        target = both or only_iot
-        if confirmed_replacement:
-            target, _ = verified_evacuation_rows(rows, old_data, confirmed_replacement)
-        elif date:
-            matches = [
-                index for index, row in enumerate(rows[1:], start=2)
-                if cell_match(row, iot_cols, 'iot') and cell_match(row, gos_cols, 'gos')
-            ]
-            if len(matches) != 1:
-                raise RuntimeError('В «Общее» нужен один велосипед с таким IoT и госномером')
-            target = matches[0]
-        if not target:
-            logger.warning(f'Велосипед не найден в «Общее»: IoT {iot_key or "-"}, гос {gos_key or "-"}')
-            return
-        text = (reason or '').strip() or 'Эвакуация'
-        line_date = date or get_msk_now().strftime('%d.%m.%Y')
-        line = f'{line_date} {text}'
-        current_row = rows[target - 1] if 0 < target <= len(rows) else []
-        current = _sheet_cell(current_row, 9)
-        if current and line not in current:
-            line = current + '\n' + line
-        elif current and line in current:
-            line = current
-        if line != current:
-            sheet.update(values=[[line]], range_name=f'J{target}', value_input_option='USER_ENTERED')
-        how = 'подтверждённые рама и IoT' if confirmed_replacement else ('IoT и госномер' if both else 'только IoT')
-        logger.info(f'Причина эвакуации записана в «Общее», строка {target}, поиск: {how}')
-    except Exception as e:
-        if date:
+@app.post('/admin/replacements/<uid>')
+@login_required
+def review_replacement(uid):
+    if session.get('role') != 'admin' or not secrets.compare_digest(
+            csrf_token().encode(), request.form.get('csrf', '').encode()):
+        abort(403)
+    back = url_for('admin_replacements', uid=uid)
+    action = request.form.get('action')
+    if action not in ('check', 'send'):
+        abort(400)
+    try:
+        with data_file_lock('replacement'):
+            records = db.replacement_reviews(uid)
+            if not records:
+                abort(404)
+            record = records[0]
+            task, review = record['task'], record['review']
+            if record['sent']:
+                flash('Эта замена уже отправлена в Google.')
+                return redirect(back, code=303)
+            if action == 'check':
+                if review.get('state') == 'sending':
+                    flash('Сначала повторите отправку, чтобы проверить, принял ли Google предыдущую запись.')
+                    return redirect(back, code=303)
+                bikes = [{field: request.form.get(prefix + '_' + field, '').strip()
+                          for field in ('serial', 'gos', 'iot')} for prefix in ('old', 'new')]
+                notes = request.form.get('notes', '').strip()
+                if any(len(value) > 80 for bike in bikes for value in bike.values()) or len(notes) > 500:
+                    flash('Проверьте длину номеров и комментария.')
+                    return redirect(back, code=303)
+                checked, issues, suggestions = check_replacement_bikes(load_removal_sheet().get('A:J'), bikes)
+                if not str(task['data'].get('darks_number') or '').strip() or not task['data'].get('address'):
+                    issues.append('В заявке не указан номер или адрес даркстора.')
+                comparison = [frame_comparison(bike['serial'], found.get('serial'))
+                              for bike, found in zip(bikes, suggestions)]
+                audit = {'actor': session.get('master_login'), 'at': get_msk_now().isoformat(),
+                         'bikes': bikes, 'notes': notes, 'issues': issues}
+                review.update(bikes=bikes, notes=notes, issues=issues, suggestions=suggestions,
+                              comparison=comparison, checked=checked if not issues else [],
+                              version=secrets.token_urlsafe(16), state='issues' if issues else 'checked',
+                              history=review.get('history', []) + [audit])
+                db.save_replacement_review(uid, review)
+                flash('Найдены расхождения. Исправьте данные и повторите проверку.' if issues else
+                      'Проверка пройдена. Теперь можно отправить замену в Google.')
+            elif (review.get('state') not in ('checked', 'sending')
+                  or request.form.get('version') != review.get('version')):
+                flash('Откройте актуальную сверку и проверьте данные перед отправкой.')
+            else:
+                sheet = swap_sheet()
+                bikes = review['checked']
+                target, already = existing_reviewed_swap(sheet, task, bikes)
+                if not already:
+                    checked, issues, _ = check_replacement_bikes(load_removal_sheet().get('A:J'), bikes)
+                    if issues:
+                        review.update(state='issues', issues=issues, checked=[])
+                        db.save_replacement_review(uid, review)
+                        flash('Рабочий реестр изменился. Проверьте замену ещё раз.')
+                        return redirect(back, code=303)
+                    # Preserve the approved payload if the network fails after Google writes the row.
+                    review.update(state='sending', checked=checked)
+                    db.save_replacement_review(uid, review)
+                    target = append_bike_swap(sheet, task, checked, target, review.get('notes', ''))
+                    if not verified_swap_sheet_row(sheet, task, checked, target):
+                        raise RuntimeError('Google пока не подтвердил записанную строку')
+                review.update(state='sent', row=target, sent_by=session.get('master_login'),
+                              sent_at=get_msk_now().isoformat())
+                db.save_replacement_review(uid, review, sent=True)
+                flash(f'Запись в «Замены вело» подтверждена. Строка {target}.')
+    except ValueError as exc:
+        flash(str(exc))
+    except Exception as exc:
+        if getattr(exc, 'code', None) == 404:
             raise
-        logger.error(f'Не записал причину эвакуации: {e}')
+        logger.warning('Сверка замены %s: %s', uid, type(exc).__name__)
+        flash('Операция пока не подтверждена. Если отправляли в Google, повторите отправку из этой карточки.')
+    return redirect(back, code=303)
+
 
 def write_evacuation_to_sheet(task):
+    if 'report' in (task.get('delivery_steps') or []):
+        return
     data = task['data']
-    uid = task['uid']
-    master = data['master']
-    darks = data['darks_number']
-    address = data['address']
-    completed = set(task.get('delivery_steps') or [])
-    verified = data.get('verified_bikes')
-    if not verified:
-        old_data, new_data = canonical_evacuation_bikes(load_removal_sheet().get('A:J'), data['old_data'], data['new_data'])
-        data['verified_bikes'] = [old_data, new_data]
-        update_delivery_task(task['qid'], data=data)
-    else:
-        old_data, new_data = verified
-    steps = (
-        ('reason', lambda: export_removal_reason(old_data, data['reason'], date=data['date'],
-                                                confirmed_replacement=new_data)),
-        ('inventory', lambda: append_bike_swap(address, darks, old_data, new_data, master,
-                                              uid, 'Эвакуация', require_delivery=True)),
-        ('report', lambda: write_swap_report(uid, master, darks, address, old_data, new_data, 'Эвакуация')),
-    )
-    for name, write in steps:
-        if name in completed:
-            continue
-        write()
-        completed.add(name)
-        update_delivery_task(task['qid'], delivery_steps=sorted(completed),
-                             delivery_error='', delivery_retry_at=0)
+    write_swap_report(task['uid'], data['master'], data['darks_number'], data['address'],
+                      data['old_data'], data['new_data'], data.get('kind') or 'Эвакуация',
+                      accepted_at=swap_accepted_at(task))
+    update_delivery_task(task['qid'], delivery_steps=sorted(set(task.get('delivery_steps', [])) | {'report'}),
+                         delivery_error='', delivery_retry_at=0, needs_review=False)
 
 
 def close_replacement(uid, master, darks, event, note, details=None):

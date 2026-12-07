@@ -14,7 +14,7 @@
     <p><a href="/admin">← В админку</a></p>
     <h1>Не дошло до таблицы</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
-    <p>Здесь видны операции, которые сервер ещё отправляет в Google. Если для эвакуации нужна сверка велосипеда, причина будет в строке заявки.</p>
+    <p>Здесь видны операции, которые сервер ещё отправляет в Google автоматически. Для ручной отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
     {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
     {% if notice %}<p class="ui-notice" role="status">{{ notice }}</p>{% endif %}
     {% if error %}
@@ -41,28 +41,6 @@
                 {% if row.bikes %}
                 <div>Забрали {{ row.bikes[0] }}</div>
                 <div>Отдали {{ row.bikes[1] }}</div>
-                {% endif %}
-                {% if row.edit_id %}
-                <details {% if row.edit_id == open_correction %}open{% endif %}>
-                    <summary>Сверить и исправить данные</summary>
-                    <form class="management-form" method="post" action="{{ url_for('correct_pending_evacuation') }}">
-                        <input type="hidden" name="csrf" value="{{ correction_csrf }}">
-                        <input type="hidden" name="qid" value="{{ row.edit_id }}">
-                        {% for label, prefix, bike in [('Забрали', 'old', row.bike_data[0]), ('Отдали', 'new', row.bike_data[1])] %}
-                        {% set suggestion = row.suggested_frames[loop.index0] if row.suggested_frames else '' %}
-                        <fieldset>
-                            <legend>{{ label }}</legend>
-                            {% if suggestion %}<p>По IoT {{ bike.get('iot') }} в учёте найдена рама {{ suggestion }}. В заявке была {{ bike.get('serial') }}. Сверьте номер перед отправкой.</p>{% endif %}
-                            {% if row.frame_comparison and row.frame_comparison[loop.index0] %}<p>{{ row.frame_comparison[loop.index0] }}</p>{% endif %}
-                            <label>Рама <input name="{{ prefix }}_serial" value="{{ suggestion or bike.get('serial', '') }}" maxlength="80" required></label>
-                            <label>Госномер <input name="{{ prefix }}_gos" value="{{ bike.get('gos', '') }}" maxlength="80" required></label>
-                            <label>IoT <input name="{{ prefix }}_iot" value="{{ bike.get('iot', '') }}" maxlength="80" required></label>
-                        </fieldset>
-                        {% endfor %}
-                        <label>Комментарий к сверке <textarea name="notes" maxlength="500"></textarea></label>
-                        <button class="btn btn-view" type="submit">Подтвердить данные и отправить</button>
-                    </form>
-                </details>
                 {% endif %}
             </td>
         </tr>

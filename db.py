@@ -436,9 +436,21 @@ def _ensure_schema(conn):
         cur.execute("""
             CREATE TABLE IF NOT EXISTS evacuation_journal (
                 uid TEXT PRIMARY KEY, original JSONB NOT NULL, task JSONB NOT NULL,
-                delivered_at TIMESTAMPTZ
+                delivered_at TIMESTAMPTZ, review JSONB, registry_sent_at TIMESTAMPTZ
             )
         """)
+        cur.execute("""
+            SELECT count(*) FROM pg_attribute WHERE attrelid='evacuation_journal'::regclass
+              AND attname IN ('review', 'registry_sent_at') AND NOT attisdropped
+        """)
+        if cur.fetchone()[0] != 2:
+            cur.execute('ALTER TABLE evacuation_journal ADD COLUMN IF NOT EXISTS review JSONB')
+            cur.execute('ALTER TABLE evacuation_journal ADD COLUMN IF NOT EXISTS registry_sent_at TIMESTAMPTZ')
+            cur.execute("""
+                UPDATE evacuation_journal SET review='{}'::jsonb
+                WHERE delivered_at IS NULL AND review IS NULL
+                  AND NOT (COALESCE(task->'delivery_steps', '[]'::jsonb) ? 'inventory')
+            """)
         cur.execute("""
             CREATE TABLE IF NOT EXISTS tickets (
                 uid TEXT PRIMARY KEY,
@@ -620,15 +632,17 @@ def save_shift_report(report):
             conn.close()
 
 
-def evacuation_journal_save(task, create=False):
+def evacuation_journal_save(task, create=False, review_only=False):
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute('SET LOCAL synchronous_commit = on')
         cur.execute("SET LOCAL statement_timeout = '8s'")
         if create:
             cur.execute("""
-                INSERT INTO evacuation_journal (uid, original, task) VALUES (%s, %s, %s)
+                INSERT INTO evacuation_journal (uid, original, task, review, delivered_at)
+                VALUES (%s, %s, %s, %s, CASE WHEN %s THEN now() END)
                 ON CONFLICT (uid) DO NOTHING
-            """, (task['uid'], Json(task), Json(task)))
+            """, (task['uid'], Json(task), Json(task),
+                  None if 'inventory' in (task.get('delivery_steps') or []) else Json({}), review_only))
         else:
             cur.execute('UPDATE evacuation_journal SET task=%s WHERE uid=%s AND delivered_at IS NULL',
                         (Json(task), task['uid']))
@@ -638,6 +652,44 @@ def evacuation_journal_save(task, create=False):
             raise RuntimeError('Операция отсутствует в журнале замен')
         cur.execute('SET LOCAL statement_timeout = 0')
         return row[0] if not row[1] else None
+
+
+def replacement_reviews(uid=None, sent=False):
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '8s'")
+        if uid is None:
+            if sent:
+                cur.execute("""
+                    SELECT task, original, review, registry_sent_at FROM evacuation_journal
+                    WHERE review IS NOT NULL AND registry_sent_at IS NOT NULL
+                    ORDER BY registry_sent_at DESC LIMIT 100
+                """)
+            else:
+                cur.execute("""
+                    SELECT task, original, review, registry_sent_at FROM evacuation_journal
+                    WHERE review IS NOT NULL AND registry_sent_at IS NULL
+                    ORDER BY task->>'qid' DESC
+                """)
+        else:
+            cur.execute("""
+                SELECT task, original, review, registry_sent_at
+                FROM evacuation_journal WHERE review IS NOT NULL AND uid=%s
+            """, (uid,))
+        return [{'task': task, 'original': original, 'review': review, 'sent': sent_at}
+                for task, original, review, sent_at in cur.fetchall()]
+
+
+def save_replacement_review(uid, review, sent=False):
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute('SET LOCAL synchronous_commit = on')
+        cur.execute("SET LOCAL statement_timeout = '8s'")
+        cur.execute("""
+            UPDATE evacuation_journal
+            SET review=%s, registry_sent_at=CASE WHEN %s THEN now() ELSE registry_sent_at END
+            WHERE uid=%s AND review IS NOT NULL AND registry_sent_at IS NULL
+        """, (Json(review), sent, uid))
+        if cur.rowcount != 1:
+            raise RuntimeError('Статус сверки уже изменился')
 
 
 def evacuation_journal_pending():
