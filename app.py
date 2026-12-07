@@ -22,9 +22,10 @@ from functools import wraps
 from werkzeug.security import check_password_hash
 from parts_usage import part_usage
 from field_stats import event_kind, normalized_events, performance, report_time, team_closing_average
-from field_schedule import field_calendar, schedule_activity, schedule_month_title
+from field_schedule import field_calendar, schedule_activity, schedule_month_title, schedule_reports
 from route_plan import track_routes
-from field_parts import FIELD_PARTS
+from field_parts import (FIELD_PARTS, FIELD_PART_DEFAULT_QUANTITIES, FIELD_PART_STOCK_NAMES,
+                         LEGACY_FIELD_BEARINGS, field_writeoff_names)
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
@@ -72,7 +73,7 @@ PARTS = [
 SEED_PARTS = list(PARTS)
 app.config['WORKSHOP_PARTS'] = [name for name, _ in SEED_PARTS]
 seed_names = {name for name, _ in SEED_PARTS}
-PARTS.extend((name, 0) for name in FIELD_PARTS if name not in seed_names)
+PARTS.extend((name, 0) for name in FIELD_PARTS + LEGACY_FIELD_BEARINGS if name not in seed_names)
 PARTS_PRICE = dict(PARTS)
 PARTS_SET = set(PARTS_PRICE)
 CACHE_TTL = 300
@@ -2878,7 +2879,9 @@ def use_parts(rows):
         clean.append((title, cost))
     if not clean:
         return PARTS
-    clean.extend((title, 0) for title in FIELD_PARTS if title not in seen)
+    if 'Подшипник' not in seen:
+        clean.append(('Подшипник', dict(SEED_PARTS)['Подшипник']))
+    clean.extend((title, 0) for title in FIELD_PARTS + LEGACY_FIELD_BEARINGS if title not in seen)
     PARTS = clean
     PARTS_PRICE = {title: cost for title, cost in clean}
     PARTS_SET = set(PARTS_PRICE)
@@ -3129,6 +3132,7 @@ def spend_parts(master, items, uid='', gos='', darks=''):
     clean = []
     for item in items:
         name = (item.get('name') or '').strip()
+        name = FIELD_PART_STOCK_NAMES.get(name, name)
         qty = int(item.get('qty') or 0)
         if qty <= 0 or name not in PARTS_SET:
             continue
@@ -7177,52 +7181,105 @@ def stats_period(args):
     end = day('end', today)
     return sorted((day('start', end - timedelta(days=days - 1)), end))
 
+_roster_rows = {}
+_roster_activity = {}
+_roster_reports = {}
+_roster_book = None
+_roster_cache_lock = threading.Lock()
+
+
+def cached_schedule_data(cache, key, ttl, load):
+    stamp, saved = cache.get(key, (0, None))
+    if stamp and time.monotonic() - stamp < ttl:
+        return saved, True
+    try:
+        data = load()
+    except Exception as exc:
+        logger.warning('График смен (%s): %s', key, type(exc).__name__)
+        return saved, False
+    with _roster_cache_lock:
+        cache[key] = (time.monotonic(), data)
+        if len(cache) > 12:
+            del cache[min(cache, key=lambda item: cache[item][0])]
+    return data, True
+
+
+def schedule_roster(title):
+    global _roster_book
+    if _roster_book is None:
+        _roster_book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
+    return _roster_book.values_get(f"'{title}'!A1:AJ80")['values']
+
+
+def schedule_date():
+    today = get_msk_now().date()
+    try:
+        selected = datetime.strptime(request.args.get('day', ''), '%Y-%m-%d').date()
+    except ValueError:
+        selected = today
+    return today, selected if 2000 <= selected.year <= 2099 else today
+
+
 @app.get('/admin/field-schedule')
 @login_required
 def admin_field_schedule():
     if session.get('role') != 'admin':
         abort(403)
-    today = get_msk_now().date()
+    today, selected = schedule_date()
     team = request.args.get('team', 'all')
     if team not in ('field', 'shop', 'all'):
         team = 'all'
     embedded = request.args.get('embed') == '1'
-    try:
-        selected = datetime.strptime(request.args.get('day', ''), '%Y-%m-%d').date()
-    except ValueError:
-        selected = today
     month = selected.replace(day=1)
     previous = (month - timedelta(days=1)).replace(day=1)
     following = (month + timedelta(days=32)).replace(day=1)
     title = schedule_month_title(month)
-    warning = ''
-    report_rows = []
+    rows, fresh = cached_schedule_data(_roster_rows, title, 180, lambda: schedule_roster(title))
+    warning = '' if fresh else 'Показан последний загруженный график. Google Таблицы сейчас недоступны.'
     try:
-        report_rows = get_sheet_client().worksheet('Ежедневный отчет').get('A:D')[1:]
-    except Exception as exc:
-        logger.warning('Архив отчётов смен: %s', type(exc).__name__)
-        warning = 'Архив отчётов недоступен. Если отчёта нет на сервере, его статус неизвестен.'
-    try:
-        book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
-        schedule = book.worksheet(title).get('A1:AJ80')
-        end = following - timedelta(days=1)
-        activity = {}
-        if team != 'shop':
-            events, _ = field_stat_events(month, end, master_name_list())
-            activity = schedule_activity(events)
-        dates, people = field_calendar(schedule, [(_sheet_cell(row, i) for i in range(4)) for row in report_rows],
-                                       shift_report_items(), month, today, team, activity)
+        dates, people = field_calendar(rows or [], [], shift_report_items(), month, today)
         if not people:
             warning = 'В листе не найдены сотрудники выбранной команды.'
     except Exception as exc:
         logger.warning('Расписание выездной команды: %s', type(exc).__name__)
         warning = f'Не удалось открыть расписание «{title}». Проверьте, что лист существует и доступен.'
         dates, people = [], []
-    monday = selected - timedelta(days=selected.weekday())
     return render_template('admin_field_schedule.html', title=title, selected=selected, today=today,
-                           previous=monday - timedelta(days=7), following=monday + timedelta(days=7),
-                           dates=dates, people=people, warning=warning, team=team, embedded=embedded,
-                           visible={d for d in dates if monday <= d < monday + timedelta(days=7)})
+                           previous=previous, following=following, dates=dates, people=people,
+                           warning=warning, team=team, embedded=embedded)
+
+
+@app.get('/api/admin/field-schedule/reports')
+@login_required
+def field_schedule_reports():
+    if session.get('role') != 'admin':
+        abort(403)
+    _, day = schedule_date()
+    rows, fresh = cached_schedule_data(_roster_reports, 'reports', 90, lambda:
+        get_sheet_client().values_get("'Ежедневный отчет'!A2:D").get('values', []))
+    reports = schedule_reports((tuple(_sheet_cell(row, i) for i in range(4)) for row in rows or []),
+                               shift_report_items(), day.replace(day=1))
+    return jsonify({'verified': fresh, 'reports': [
+        {'person': name, 'day': date.day, 'start': report.get('start'), 'end': report.get('end')}
+        for (name, date), report in reports.items()
+    ]})
+
+
+@app.get('/api/admin/field-schedule/activity')
+@login_required
+def field_schedule_activity():
+    if session.get('role') != 'admin':
+        abort(403)
+    _, day = schedule_date()
+    month = day.replace(day=1)
+    end = (month + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    data, _ = cached_schedule_data(_roster_activity, month, 45, lambda:
+        field_stat_events(month, end, master_name_list()))
+    events, archive = data or ([], 'unavailable')
+    return jsonify({'partial': archive != 'current', 'activity': [
+        {'person': name, 'day': date.day, 'repairs': counts[0], 'replacements': counts[1]}
+        for (name, date), counts in schedule_activity(events, month).items()
+    ]})
 
 
 @app.route('/admin/stats/parts')
@@ -7964,7 +8021,8 @@ def set_trunk_qty(master, name, qty):
 @login_required
 def api_parts_catalog():
     parts_now()
-    return jsonify({'parts': [name for name, _ in PARTS if clean_name(name) != 'подшипник']})
+    return jsonify({'parts': field_writeoff_names(PARTS), 'stock_names': FIELD_PART_STOCK_NAMES,
+                    'default_quantities': FIELD_PART_DEFAULT_QUANTITIES})
 
 @app.route('/admin/zelenograd', methods=['GET', 'POST'])
 @login_required

@@ -168,7 +168,7 @@
     
     <details class="management-card" style="margin:12px 0" ontoggle="if(this.open && !this.querySelector('iframe').hasAttribute('src')) this.querySelector('iframe').src=this.querySelector('iframe').dataset.src">
         <summary style="cursor:pointer;font-weight:700">График смен и отчёты</summary>
-        <iframe title="График смен и отчёты" data-src="{{ url_for('admin_field_schedule', embed=1) }}" onload="if(this.hasAttribute('src') && this.contentDocument) this.style.height = this.contentDocument.body.scrollHeight + 'px'" style="display:block;width:100%;height:680px;border:0;margin-top:8px"></iframe>
+        <iframe title="График смен и отчёты" data-src="{{ url_for('admin_field_schedule', embed=1) }}" onload="if(this.hasAttribute('src') && this.contentDocument) { this.scheduleObserver?.disconnect(); this.scheduleObserver = new ResizeObserver(() => this.style.height = (this.contentDocument?.body?.offsetHeight || 520) + 'px'); this.scheduleObserver.observe(this.contentDocument.body); }" style="display:block;width:100%;height:520px;border:0;margin-top:8px"></iframe>
     </details>
     <div class="tabs" id="tabHeaders">
         <button class="tab-btn active" data-tab="tab-1">📍 Напр 1 <span class="count">({{ directions.get('Напр 1', {}).get('active_count', 0) }})</span></button>

@@ -636,6 +636,8 @@ function closeTicketInstant(name, darks, uid, action) {
 var trunkCache = null;
 var trunkName = '';
 var partsCatalog = null;
+var partStockNames = {};
+var partDefaultQuantities = {};
 
 function renderPartList(panel) {
     var box = panel.querySelector('.part-list');
@@ -664,7 +666,11 @@ function renderPartList(panel) {
     } else {
         fetch('/api/parts_catalog', {cache: 'no-store'})
             .then(function(response) { return response.json(); })
-            .then(function(data) { partsCatalog = data.parts || []; })
+            .then(function(data) {
+                partsCatalog = data.parts || [];
+                partStockNames = data.stock_names || {};
+                partDefaultQuantities = data.default_quantities || {};
+            })
             .catch(function() { partsCatalog = partsCatalog || []; })
             .then(step);
     }
@@ -713,7 +719,7 @@ function showPartMatches(box, query) {
         return;
     }
     suggest.innerHTML = hits.slice(0, 8).map(function(name) {
-        var qty = have[name] || 0;
+        var qty = have[partStockNames[name] || name] || 0;
         var hint = qty ? ' · в багаже ' + qty : '';
         return '<button type="button" class="part-hit" data-name="' + name.replace(/"/g, '') + '">' + name + hint + '</button>';
     }).join('');
@@ -736,8 +742,9 @@ function addPartChip(box, name) {
     var chip = document.createElement('div');
     chip.className = 'part-chip';
     chip.setAttribute('data-name', name);
-    chip.innerHTML = '<span></span><input type="number" min="1" value="1"><button type="button">убрать</button>';
+    chip.innerHTML = '<span></span><input type="number" min="1"><button type="button">убрать</button>';
     chip.querySelector('span').textContent = name;
+    chip.querySelector('input').value = partDefaultQuantities[name] || 1;
     chip.querySelector('button').addEventListener('click', function() { chip.remove(); });
     chosen.appendChild(chip);
     var query = box.querySelector('.part-query');

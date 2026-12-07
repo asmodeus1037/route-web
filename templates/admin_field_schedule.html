@@ -5,92 +5,72 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>График смен</title>
     <link rel="stylesheet" href="/static/css/page-caret.css?v=2">
-    <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; background: #f2f6fa; color: #12253a; font: 15px system-ui, sans-serif; }
-        main { max-width: 1140px; margin: auto; padding: 18px; }
-        h1 { margin: 8px 0 16px; font-size: 24px; }
-        h2 { font-size: 18px; }
-        .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
-        a, button, input { font: inherit; }
-        a { color: #184a93; }
-        .controls a, button, input { padding: 7px 10px; background: white; border: 1px solid #c9d6e5; border-radius: 7px; color: #12253a; text-decoration: none; }
-        .controls a[aria-current] { background: #174e97; color: white; }
-        .panel { background: #fff; padding: 14px; border: 1px solid #d6e1ee; border-radius: 12px; margin-top: 12px; }
-        .day-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px,1fr)); gap: 8px; }
-        .day-cards > div { background:#f4f7fb; padding: 10px; border: 1px solid #deE7f0; border-radius: 8px; }
-        small { color:#435872; }
-        .calendar-overflow { overflow-x: auto; }
-        .calendar { border-collapse: separate; border-spacing: 3px; width: 100%; }
-        .calendar th { text-align: center; font-weight: 650; }
-        .calendar th:first-child { text-align: left; min-width: 116px; max-width: 170px; padding: 5px 8px; position: sticky; left: 0; z-index: 1; background: white; }
-        .calendar td, .calendar th { padding: 0; }
-        .cell, .calendar th a { display: block; min-width: 40px; padding: 8px 5px; text-align:center; text-decoration:none; border: 1px solid transparent; border-radius: 6px; }
-        .cell:focus-visible, .calendar th a:focus-visible, .controls a:focus-visible { outline: 2px solid #164f99; outline-offset: 1px; }
-        .calendar [aria-current="date"] { border: 2px solid #174e97; font-weight: 800; }
-        .calendar .report,.day-cards .report { background:#e2f5e8; color:#14532d; }
-        .calendar .conflict,.day-cards .conflict { background:#fff0cd; color:#763f04; }
-        .calendar .missing,.day-cards .missing { background:#fce5e5; color:#8f1e25; }
-        .calendar .today,.calendar .planned { background:#e6effc; color:#173b77; }
-        .calendar .off { background:#f1f3f6; color:#48566a; }
-        .section th { background:#eef4fa; padding:7px; }
-        @media(max-width:600px) { main{padding:10px} .panel{padding:8px} .calendar th:first-child{min-width:100px} .cell,.calendar th a{min-width:36px;padding:7px 3px} }
-    </style>
+    <link rel="stylesheet" href="/static/css/field-schedule.css?v=1">
+    <script defer src="/static/js/field-schedule.js?v=1"></script>
 </head>
 <body>
-<main>
-    {% if not embedded %}<a href="{{ url_for('admin_panel') }}">← К заявкам</a>{% endif %}
-    <h1>График смен</h1>
-    <nav class="controls" aria-label="Команда">
-        {% for key, label in [('all','Все мастера'),('field','Выездные'),('shop','Мастерская')] %}
-        <a href="{{ url_for('admin_field_schedule', day=selected.isoformat(), team=key, embed=1 if embedded else None) }}"{% if team == key %} aria-current="page"{% endif %}>{{ label }}</a>
-        {% endfor %}
-    </nav>
-    <form class="controls" method="get">
-        <input type="hidden" name="team" value="{{ team }}">
-        {% if embedded %}<input type="hidden" name="embed" value="1">{% endif %}
-        <label>Дата <input type="date" name="day" value="{{ selected.isoformat() }}"></label>
-        <button type="submit">Показать</button>
-        <a href="{{ url_for('admin_field_schedule', team=team, embed=1 if embedded else None) }}">Сегодня</a>
-    </form>
-    {% if warning %}<p role="status">{{ warning }}</p>{% endif %}
-    {% if people %}
-    {% set labels = {'report':'Смена и отчёт', 'conflict':'Расхождение · отчёт вне смены', 'missing':'Смена без отчёта', 'today':'Смена сегодня · отчёта пока нет', 'planned':'Смена по графику', 'off':'Нет смены'} %}
-    <section class="panel">
-        <h2>{{ selected.strftime('%d.%m.%Y') }}</h2>
-        <div class="day-cards">
-        {% for person in people %}
-            {% set day = person.days[selected.day-1] %}
-            {% set state = 'off' if warning and day.state == 'missing' else day.state %}
-            <div class="{{ state }}"><strong>{{ person.name }}</strong><br>
-                {{ 'Отчёт не подтверждён' if warning and day.state == 'missing' else labels[day.state] }}
-                {% if day.report and day.report.start and day.report.end %}<br>{{ day.report.start }} – {{ day.report.end }}{% endif %}
-                {% if person.field and selected <= today %}<br><small>Ремонты {{ day.repairs }} · замены {{ day.replacements }}</small>{% endif %}
-            </div>
-        {% endfor %}
-        </div>
-    </section>
-    <section class="panel">
-        <nav class="controls" aria-label="Неделя">
-            <a href="{{ url_for('admin_field_schedule', day=previous.isoformat(), team=team, embed=1 if embedded else None) }}">← Неделя</a>
-            <strong>{{ title }}</strong>
-            <a href="{{ url_for('admin_field_schedule', day=following.isoformat(), team=team, embed=1 if embedded else None) }}">Неделя →</a>
+<main id="schedule" data-team="{{ team }}" data-today="{{ today.isoformat() }}"
+      data-reports="{{ url_for('field_schedule_reports', day=selected.isoformat()) }}"
+      data-activity="{{ url_for('field_schedule_activity', day=selected.isoformat()) }}">
+    {% if not embedded %}<a class="back" href="{{ url_for('admin_panel') }}">← К заявкам</a>{% endif %}
+    <header class="toolbar">
+        <h1>{{ title }}</h1>
+        <nav class="month-nav" aria-label="Месяц">
+            <a data-month href="{{ url_for('admin_field_schedule', day=previous.isoformat(), team=team, embed=1 if embedded else None) }}" aria-label="Предыдущий месяц">‹</a>
+            <a data-month href="{{ url_for('admin_field_schedule', team=team, embed=1 if embedded else None) }}">Сегодня</a>
+            <a data-month href="{{ url_for('admin_field_schedule', day=following.isoformat(), team=team, embed=1 if embedded else None) }}" aria-label="Следующий месяц">›</a>
         </nav>
-        <p><small>✓ Смена и отчёт · ⚠ Отчёт вне смены · ! Нет отчёта · ? Отчёт не подтверждён</small></p>
-        <div class="calendar-overflow"><table class="calendar">
-            <thead><tr><th>Мастер</th>{% for day in dates if day in visible %}<th><a href="{{ url_for('admin_field_schedule', day=day.isoformat(), team=team, embed=1 if embedded else None) }}"{% if day == selected %} aria-current="date"{% endif %}>{{ day.strftime('%d.%m') }}</a></th>{% endfor %}</tr></thead>
-            <tbody>{% for person in people %}
-                {% if loop.first or person.group != loop.previtem.group %}<tr class="section"><th colspan="{{ visible|length + 1 }}">{{ person.group }}</th></tr>{% endif %}
-                <tr><th scope="row">{{ person.name }}</th>
-                {% for day in person.days if day.day in visible %}
-                    {% set state = 'off' if warning and day.state == 'missing' else day.state %}
-                    {% set label = 'Отчёт не подтверждён' if warning and day.state == 'missing' else labels[day.state] %}
-                    {% set description = label ~ (' · ремонтов ' ~ day.repairs ~ ', замен ' ~ day.replacements if person.field and day.day <= today else '') %}
-                    <td><a class="cell {{ state }}" title="{{ description }}" aria-label="{{ person.name }}, {{ day.day.strftime('%d.%m') }}, {{ description }}" href="{{ url_for('admin_field_schedule', day=day.day.isoformat(), team=team, embed=1 if embedded else None) }}"{% if day.day == selected %} aria-current="date"{% endif %}>{{ '✓' if state == 'report' else '⚠' if state == 'conflict' else ('?' if warning else '!') if day.state == 'missing' else day.mark or '—' }}</a></td>
-                {% endfor %}</tr>
-            {% endfor %}</tbody>
-        </table></div>
-    </section>
+        <div class="filters" role="group" aria-label="Команда">
+            {% for key, label in [('all','Все мастера'),('field','Выездные'),('shop','Мастерская')] %}
+            <button type="button" data-filter="{{ key }}" aria-pressed="{{ 'true' if team == key else 'false' }}">{{ label }}</button>
+            {% endfor %}
+        </div>
+    </header>
+    {% if warning %}<p class="notice" role="status">{{ warning }}</p>{% endif %}
+    {% if people %}
+    {% set weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] %}
+    <div class="sheet-scroll" tabindex="0" role="region" aria-label="График на месяц, прокрутка по горизонтали">
+        <table class="sheet">
+            <thead><tr>
+                <th scope="col" class="name">Мастер</th>
+                {% for day in dates %}
+                <th scope="col" data-day="{{ day.day }}" class="{{ 'weekend' if day.weekday() >= 5 else '' }} {{ 'monday' if day.weekday() == 0 else '' }} {{ 'current' if day == today else '' }}"{% if day == today %} aria-current="date"{% endif %}><strong>{{ day.day }}</strong><small>{{ weekdays[day.weekday()] }}</small></th>
+                {% endfor %}
+            </tr></thead>
+            {% for group, label in [('field', 'Выездные'), ('shop', 'Мастерская')] %}
+            <tbody data-group="{{ group }}"{% if team != 'all' and team != group %} hidden{% endif %}>
+                <tr class="group"><th class="name" scope="rowgroup">{{ label }}</th><td colspan="{{ dates|length }}"></td></tr>
+                {% for person in people if person.field == (group == 'field') %}
+                <tr data-person="{{ person.key }}">
+                    <th scope="row" class="name">{{ person.name }}</th>
+                    {% for day in person.days %}
+                    {% set state = day.state if day.state in ('report','conflict') else '' %}
+                    {% set mark = day.mark or '—' %}
+                    <td class="{{ 'off' if mark|upper in ('В', 'ВЫХ') else 'absence' if day.mark and not day.working else '' }} {{ 'monday' if day.day.weekday() == 0 else '' }} {{ 'current' if day.day == today else '' }}" data-day="{{ day.day.day }}">
+                        <button class="cell {{ state }}" type="button" data-date="{{ day.day.isoformat() }}"
+                                data-working="{{ 1 if day.working else 0 }}" data-state="{{ state }}"
+                                data-start="{{ day.report.start or '' if day.report else '' }}"
+                                data-end="{{ day.report.end or '' if day.report else '' }}">
+                            <span class="mark">{{ mark }}</span><span class="flag" aria-hidden="true">{{ '✓' if state == 'report' else '!' if state == 'conflict' else '' }}</span>
+                        </button>
+                    </td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+            {% endfor %}
+        </table>
+    </div>
+    <div class="under-sheet">
+        <div class="legend">
+            <span><b>1</b> Смена</span><span><b class="off">В</b> Выходной</span><span><b class="absence">ОТ</b> Отпуск / отсутствие</span>
+            <span class="field-legend"><b class="ok">✓</b> Смена и отчёт</span>
+            <span class="field-legend"><b class="warn">!</b> Отчёт вне смены</span>
+            <span class="field-legend"><b class="bad">!</b> Смена без отчёта</span>
+        </div>
+        <p id="report-status" role="status"></p>
+        <p id="cell-detail" aria-live="polite" hidden></p>
+    </div>
     {% endif %}
 </main>
 </body>
