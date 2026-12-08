@@ -4475,35 +4475,6 @@ def api_act_bikes():
     return jsonify(success=True, bikes=[{key: bike[key] for key in ('frame', 'gos', 'iot', 'company')} for bike in records])
 
 
-def assign_supply_company(bikes, company):
-    from gspread.utils import rowcol_to_a1
-
-    with data_file_lock('act-supply-company'):
-        sheet = get_sheet_client().worksheet('База данных вело')
-        records, company_col = act_bike_records(sheet.get_all_values())
-        if company_col is None:
-            raise ValueError('В «База данных вело» нет столбца «Компания» или «Поставщик».')
-        index = {}
-        for record in records:
-            for field in ('frame', 'gos', 'iot'):
-                key = act_bike_key(record[field])
-                if key:
-                    index.setdefault((field, key), set()).add(record['row'])
-        updates = {}
-        for bike in bikes:
-            keys = [(field, act_bike_key(bike[field])) for field in ('frame', 'gos', 'iot') if bike[field]]
-            matches = set.intersection(*(index.get(key, set()) for key in keys)) if keys else set()
-            if len(matches) != 1:
-                label = bike['gos'] or bike['iot'] or bike['frame']
-                raise ValueError(f'Велосипед «{label}» не найден однозначно в базе. Сверьте раму, госномер и IoT.')
-            row = matches.pop()
-            updates[row] = {'range': rowcol_to_a1(row, company_col + 1), 'values': [[company]]}
-        if updates:
-            sheet.batch_update(list(updates.values()), value_input_option='RAW')
-            for cache in (_bike_rows_cache, _bike_type_cache, _bike_lookup_cache):
-                cache['ts'] = 0
-
-
 def bike_catalog():
     rows = load_bike_rows()
     items = []
@@ -5685,14 +5656,6 @@ def api_make_document():
     except Exception as exc:
         logger.warning(f'Документ не собрался: {exc}')
         return jsonify({'success': False, 'error': 'Не удалось собрать документ'})
-    if kind == 'postavka':
-        try:
-            assign_supply_company(take, company)
-        except ValueError as exc:
-            return jsonify({'success': False, 'error': str(exc)}), 400
-        except Exception:
-            logger.exception('Не удалось записать компанию при поставке')
-            return jsonify({'success': False, 'error': 'Таблица не подтвердила запись компании. Проверьте соединение и повторите.'}), 503
     log_note = 'ok'
     log_rows = []
     if kind == 'zamena':
