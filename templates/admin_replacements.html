@@ -12,9 +12,11 @@
         .review-card .review-form { display: grid; gap: 12px; max-width: 940px; }
         .review-form > button { justify-self: start; }
         .review-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 12px; }
-        .review-row fieldset { margin: 0; min-width: 0; border: 1px solid #cbd9e8; border-radius: 10px; padding: 12px; }
+        .review-form fieldset { margin: 0; min-width: 0; border: 1px solid #cbd9e8; border-radius: 12px; padding: 12px; }
+        .review-form legend { font-weight: 700; padding: 0 6px; }
         .review-row label { display: block; margin-bottom: 8px; }
         .review-row input { display: block; width: 100%; }
+        .review-row input[name$="_gos"] { text-transform: uppercase; }
         .frame-suggestion { display: grid; gap: 4px; background: #eaf3ff; border: 1px solid #b7d0f0; border-radius: 8px; padding: 10px; margin: 8px 0 12px; }
         .frame-suggestion strong { font-size: 1.12rem; overflow-wrap: anywhere; }
         .frame-suggestion button { justify-self: start; margin-top: 4px; }
@@ -25,10 +27,22 @@
         .review-action { margin-top: 12px; }
         .review-list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
         .review-list-tools p, .review-list-tools form { margin: 0; }
-        .review-problem, .review-list-tools .review-problem { color: #962126; font-weight: 700; }
-        .ui .ui-table-scroll .review-problem-row > td { background: #fee7e7; color: #762026; }
-        .ui .ui-table-scroll .review-problem-row > td:first-child { box-shadow: inset 4px 0 #c33c43; }
-        .ui .review-error { background: #fee7e7; border-color: #e6a2a3; color: #762026; }
+        .review-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 12px; }
+        .review-selection { padding: 12px; border: 1px solid #cbd9e8; background: #f7fbff; border-radius: 12px; }
+        .review-selection button:disabled { opacity: .55; cursor: default; }
+        .ui .ui-table-scroll .review-table tbody tr.review-problem-row > td { background: #fee7e7; color: #762026; }
+        .ui .ui-table-scroll .review-table tbody tr.review-problem-row > td:first-child { box-shadow: inset 4px 0 #c33c43; }
+        .ui .ui-table-scroll .review-table tbody tr.review-ready-row > td { background: #f0fbf4; }
+        .ui .review-error { background: #fee7e7; border-color: #e6a2a3; color: #762026; padding-inline-start: 28px; }
+        .review-table .review-plate { font-weight: 700; }
+        .review-table .review-status { min-width: 11rem; }
+        .review-table .review-status small { display: block; margin-top: 5px; }
+        .review-badge { display: inline-block; font-weight: 700; border-radius: 100px; padding: 3px 9px; background: #e8eef5; color: #304c68; }
+        .review-badge--issues { background: #f8cbcc; color: #762026; }
+        .review-badge--checked, .review-badge--sent { background: #d3efde; color: #145335; }
+        .review-badge--sending { background: #fff0c8; color: #694300; }
+        .review-select-cell { text-align: center; }
+        .review-select-cell input { width: 18px; height: 18px; cursor: pointer; }
     </style>
 </head>
 <body class="ui ui-admin-page">
@@ -38,22 +52,16 @@
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
     {% if not detail and not unavailable %}
         <div class="review-list-tools">
-            <a class="btn btn-view" href="{{ url_for('admin_replacements') }}">На сверке</a>
-            <a class="btn btn-view" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a>
+            <a class="btn {{ 'btn-view' if sent else 'btn-primary' }}" href="{{ url_for('admin_replacements') }}">На сверке</a>
+            <a class="btn {{ 'btn-primary' if sent else 'btn-view' }}" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a>
             {% if not sent %}
                 {% if records %}
                 <form method="post" action="{{ url_for('batch_check_replacements') }}"
                       onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Проверяем…'">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
-                    <button class="btn btn-primary" type="submit">Массовая сверка</button>
+                    <button class="btn btn-view" type="submit">Массовая сверка</button>
                 </form>
                 {% endif %}
-                <form method="post" action="{{ url_for('batch_send_replacements') }}"
-                      onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Отправляем…'">
-                    <input type="hidden" name="csrf" value="{{ csrf }}">
-                    <button class="btn btn-primary" type="submit"{% if not ready %} disabled title="Сначала выполните сверку"{% endif %}>Массовая отправка ({{ ready }})</button>
-                </form>
-                <p>Ждут сверки <strong>{{ waiting }}</strong>{% if problem %} · <span class="review-problem">С расхождениями {{ problem }}</span>{% endif %}</p>
             {% endif %}
         </div>
     {% endif %}
@@ -80,7 +88,9 @@
                 <ul class="ui-notice review-error">{% for issue in review.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
             {% endif %}
             {% if review.state == 'recheck' %}
-                <p class="ui-notice ui-notice--warning">Повторите сверку. Теперь источник проверки — лист «База данных вело».</p>
+                <p class="ui-notice ui-notice--warning">Повторите сверку по актуальным правилам.</p>
+            {% elif review.state == 'checked' %}
+                <p class="ui-notice">Сверка пройдена. Замена готова к отправке.</p>
             {% endif %}
             {% if record.sent %}
                 <p class="ui-notice">Отправлено в Google · строка {{ review.row }} · {{ review.sent_by }}</p>
@@ -93,7 +103,7 @@
             {% elif review.state == 'sending' %}
                 <p class="ui-notice ui-notice--warning">Нужно подтвердить результат предыдущей отправки.</p>
             {% else %}
-                <form class="management-form review-form" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
+                <form class="management-form review-form" id="replacement-review" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="check">
                     <fieldset>
@@ -110,7 +120,7 @@
                         {% for prefix, label, bike in [('old', 'Забрали', bikes[0]), ('new', 'Отдали', bikes[1])] %}
                         {% set original = record.original.data[prefix ~ '_data'] %}
                         {% set found = review.suggestions[loop.index0] if review.suggestions else {} %}
-                        {% set different_frame = found.serial and (found.serial|upper|replace(' ', '') != (bike.serial or '')|upper|replace(' ', '')) %}
+                        {% set different_frame = found.match_by == 'iot' and found.serial and (found.serial|upper|replace(' ', '') != (bike.serial or '')|upper|replace(' ', '')) %}
                         <fieldset>
                             <legend>{{ label }}</legend>
                             <p><small>Мастер указал: {{ original.serial or '—' }} / {{ original.gos or '—' }} / {{ original.iot or '—' }}</small></p>
@@ -120,19 +130,29 @@
                                     <span>Рама из рабочей базы по IoT {{ found.iot }}</span>
                                     <strong>{{ found.serial }}</strong>
                                     {% if review.comparison %}<small>{{ review.comparison[loop.index0] }}</small>{% endif %}
-                                    <small>Госномер в реестре {{ found.gos or 'не указан' }}</small>
                                     {% if found.unique_frame %}
-                                        <button type="button" data-frame-suggestion="{{ found.serial }}">Подставить раму</button>
-                                        <small data-frame-status role="status"></small>
+                                        <button class="btn btn-view" type="button" data-field="serial" data-suggestion="{{ found.serial }}">Подставить раму</button>
                                     {% endif %}
                                 </div>
-                            {% elif review.issues and found %}
-                                <p><small>По IoT {{ found.iot }} в реестре указан госномер {{ found.gos or '—' }}.</small></p>
+                            {% elif review.issues and found.match_by == 'frame' %}
+                                <div class="frame-suggestion">
+                                    <span>IoT из рабочей базы по раме {{ found.serial }}</span>
+                                    <strong>{{ found.iot or 'IoT не указан' }}</strong>
+                                    {% if review.iot_comparison %}<small>{{ review.iot_comparison[loop.index0] }}</small>{% endif %}
+                                    {% if found.unique_iot %}
+                                        <button class="btn btn-view" type="button" data-field="iot" data-suggestion="{{ found.iot }}">Подставить IoT</button>
+                                    {% else %}
+                                        <small>В рабочей базе у рамы нет однозначного IoT.</small>
+                                    {% endif %}
+                                </div>
                             {% elif review.issues and review.suggestions %}
-                                <p><small>По указанному IoT однозначную раму подобрать не удалось.</small></p>
+                                {% if not found %}<p><small>Однозначное совпадение по раме и IoT пока не найдено.</small></p>{% endif %}
                             {% endif %}
-                            <label>Рама <input name="{{ prefix }}_serial" value="{{ bike.serial or '' }}" maxlength="80" data-frame-input></label>
-                            <label>Госномер <input name="{{ prefix }}_gos" value="{{ bike.gos or '' }}" maxlength="80"></label>
+                            {% if found %}<p><small>Госномер в рабочей базе {{ found.gos or '—' }}</small></p>{% endif %}
+                            <label>Рама <input name="{{ prefix }}_serial" value="{{ bike.serial or '' }}" maxlength="80"></label>
+                            <label>{{ 'Госномер на выданном велосипеде' if prefix == 'new' else 'Госномер' }}
+                                <input name="{{ prefix }}_gos" value="{{ (bike.gos or '')|upper }}" autocapitalize="characters" maxlength="80">
+                            </label>
                             <label>IoT <input name="{{ prefix }}_iot" value="{{ bike.iot or '' }}" maxlength="80"></label>
                         </fieldset>
                         {% endfor %}
@@ -146,7 +166,7 @@
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="send">
                     <input type="hidden" name="version" value="{{ review.version }}">
-                    <button class="btn btn-primary" type="submit">{{ 'Повторить отправку' if review.state == 'sending' else 'Отправить в «Замены вело»' }}</button>
+                    <button class="btn btn-primary" type="submit" id="send-reviewed">{{ 'Повторить отправку' if review.state == 'sending' else 'Отправить в «Замены вело»' }}</button>
                 </form>
             {% endif %}
             {% if review.history %}
@@ -161,21 +181,46 @@
             {% endif %}
         </section>
     {% elif records %}
+        {% if not sent %}
+        <div class="review-summary">
+            <span>Ждут сверки <strong>{{ waiting }}</strong></span>
+            <span class="review-badge review-badge--issues">С расхождениями {{ problem }}</span>
+            <span class="review-badge review-badge--checked">Готовы {{ ready }}</span>
+        </div>
+        <form class="review-list-tools review-selection" id="send-selected" method="post" action="{{ url_for('batch_send_replacements') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button type="button" class="btn btn-view" id="select-ready"{% if not ready %} disabled{% endif %}>Выбрать все готовые</button>
+            <button type="button" class="btn btn-view" id="clear-selection" disabled>Снять выбор</button>
+            <button type="submit" class="btn btn-primary" id="send-selection" disabled>Отправить выбранные</button>
+            <span id="selection-count" aria-live="polite">Выбрано 0</span>
+        </form>
+        {% endif %}
         <div class="ui-table-scroll">
-        <table>
-            <thead><tr><th>Заявка</th><th>Мастер</th><th>Даркстор</th><th>Забрали</th><th>Отдали</th><th>Статус</th></tr></thead>
+        <table class="review-table">
+            <thead><tr>{% if not sent %}<th>Выбор</th>{% endif %}<th>Заявка</th><th>Мастер</th><th>Даркстор</th><th>Забрали</th><th>Отдали</th><th>Статус</th></tr></thead>
             <tbody>
             {% for record in records %}
                 {% set task = record.task %}
                 {% set data = task.data %}
                 {% set bikes = record.review.bikes or [data.old_data, data.new_data] %}
-                <tr{% if record.review.state == 'issues' %} class="review-problem-row"{% endif %}>
+                {% set state = record.review.state or '' %}
+                <tr class="{{ {'issues': 'review-problem-row', 'checked': 'review-ready-row'}.get(state, '') }}">
+                    {% if not sent %}
+                    <td class="review-select-cell">
+                        {% if record.selectable %}
+                        <input type="checkbox" form="send-selected" name="selection" value="{{ task.uid }}:{{ record.review.version }}"
+                               aria-label="Выбрать заявку {{ task.uid }}"{% if state == 'checked' %} data-ready{% endif %}>
+                        {% endif %}
+                    </td>
+                    {% endif %}
                     <td><a href="{{ url_for('admin_replacements', uid=task.uid) }}">{{ task.uid }}</a><br>{{ data.kind or 'Эвакуация' }} · {{ data.date }}</td>
                     <td>{{ data.master }}</td><td>{{ record.review.darks_number or data.darks_number }} {{ record.review.address or data.address }}</td>
-                    {% for bike in bikes %}<td>{{ bike.gos or '—' }}<br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
-                    <td>
-                        {{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'recheck': 'Повторить сверку', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(record.review.state, 'Ждёт сверки') }}
-                        {% if record.review.state == 'issues' and record.review.issues %}<br><small>{{ record.review.issues[0] }}</small>{% endif %}
+                    {% for bike in bikes %}<td><span class="review-plate">{{ (bike.gos or '—')|upper }}</span><br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
+                    <td class="review-status">
+                        <span class="review-badge review-badge--{{ state }}">{{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'recheck': 'Повторить сверку', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(state, 'Ждёт сверки') }}</span>
+                        {% if state == 'issues' and record.review.issues %}
+                            <small>{{ record.review.issues[0] }}{% if record.review.issues|length > 1 %} · Ещё {{ record.review.issues|length - 1 }} в карточке{% endif %}</small>
+                        {% endif %}
                     </td>
                 </tr>
             {% endfor %}
@@ -186,18 +231,60 @@
     {% endif %}
 </main>
 <script>
-    document.querySelectorAll('[data-frame-suggestion]').forEach(function (button) {
+    const reviewForm = document.getElementById('replacement-review');
+    const sendReviewed = document.getElementById('send-reviewed');
+    if (reviewForm && sendReviewed) {
+        reviewForm.addEventListener('input', () => {
+            sendReviewed.disabled = true;
+            sendReviewed.textContent = 'Сначала повторите сверку';
+        });
+    }
+    document.querySelectorAll('[data-suggestion]').forEach(function (button) {
         button.addEventListener('click', function () {
-            var group = button.closest('fieldset');
-            group.querySelector('[data-frame-input]').value = button.dataset.frameSuggestion;
-            group.querySelector('[data-frame-status]').textContent = 'Рама подставлена. Нажмите «Проверить по реестру».';
+            const input = button.closest('fieldset').querySelector('[name$="_' + button.dataset.field + '"]');
+            input.value = button.dataset.suggestion;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
         });
     });
     document.querySelectorAll('[data-dark-suggestion]').forEach(function (button) {
         button.addEventListener('click', function () {
-            button.form.elements.darks_number.value = button.dataset.darkSuggestion;
+            const input = button.form.elements.darks_number;
+            input.value = button.dataset.darkSuggestion;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
         });
     });
+    const selectionForm = document.getElementById('send-selected');
+    if (selectionForm) {
+        const choices = Array.from(document.querySelectorAll('[form="send-selected"][name="selection"]'));
+        const send = document.getElementById('send-selection');
+        const clear = document.getElementById('clear-selection');
+        const count = document.getElementById('selection-count');
+        function updateSelection() {
+            const selected = choices.filter(box => box.checked).length;
+            count.textContent = 'Выбрано ' + selected;
+            send.disabled = clear.disabled = selected === 0;
+        }
+        choices.forEach(box => box.addEventListener('change', updateSelection));
+        document.getElementById('select-ready').addEventListener('click', () => {
+            choices.filter(box => box.hasAttribute('data-ready')).forEach(box => box.checked = true);
+            updateSelection();
+        });
+        clear.addEventListener('click', () => {
+            choices.forEach(box => box.checked = false);
+            updateSelection();
+        });
+        selectionForm.addEventListener('submit', () => {
+            send.disabled = true;
+            send.textContent = 'Отправляем…';
+        });
+        window.addEventListener('pageshow', () => {
+            send.textContent = 'Отправить выбранные';
+            updateSelection();
+        });
+        updateSelection();
+    }
 </script>
 </body>
 </html>
