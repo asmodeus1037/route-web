@@ -353,6 +353,58 @@ function renderOutboxBar() {
     bar.textContent = rejected
         ? 'Не принято сервером (' + rejected.uid + '): ' + rejected.error + '. Данные сохранены на телефоне.'
         : 'Ждут подтверждения сервера: ' + items.length + '. Отправятся при восстановлении связи.';
+    if (items.length) {
+        var exportButton = document.createElement('button');
+        exportButton.type = 'button';
+        exportButton.className = 'btn btn-reset';
+        exportButton.textContent = 'Показать сохранённые данные (' + items.length + ')';
+        exportButton.addEventListener('click', showSavedOutbox);
+        bar.append(document.createElement('br'), exportButton);
+    }
+}
+
+function showSavedOutbox() {
+    var items = masterOutbox().map(function(item) {
+        var payload = item.body;
+        if (item.contentType === 'application/json' && typeof payload === 'string') {
+            try { payload = JSON.parse(payload); } catch (error) { /* Keep the original text. */ }
+        }
+        return { application: item.uid, endpoint: item.url, error: item.error || '', data: payload };
+    });
+    if (!items.length) return;
+    var dialog = document.createElement('dialog');
+    dialog.style.width = 'min(90vw, 40rem)';
+    var title = document.createElement('h2');
+    title.textContent = 'Сохранённые результаты';
+    var field = document.createElement('textarea');
+    field.readOnly = true;
+    field.rows = 13;
+    field.style.width = '100%';
+    field.setAttribute('aria-label', 'Сохранённые результаты заявок');
+    field.value = JSON.stringify(items, null, 2);
+    var copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Скопировать';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Закрыть';
+    var status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    copy.addEventListener('click', async function() {
+        try {
+            await navigator.clipboard.writeText(field.value);
+            status.textContent = 'Скопировано. Отправьте данные руководителю в личном чате.';
+        } catch (error) {
+            field.focus();
+            field.select();
+            status.textContent = 'Скопируйте выделенный текст через меню телефона.';
+        }
+    });
+    close.addEventListener('click', function() { dialog.close(); });
+    dialog.addEventListener('close', function() { dialog.remove(); });
+    dialog.append(title, field, copy, close, status);
+    document.body.append(dialog);
+    dialog.showModal();
 }
 
 function formBody(formData) {
