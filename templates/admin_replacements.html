@@ -52,9 +52,10 @@
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
     {% if not detail and not unavailable %}
         <div class="review-list-tools">
-            <a class="btn {{ 'btn-view' if sent else 'btn-primary' }}" href="{{ url_for('admin_replacements') }}">На сверке</a>
+            <a class="btn {{ 'btn-view' if sent or archived else 'btn-primary' }}" href="{{ url_for('admin_replacements') }}">На сверке</a>
             <a class="btn {{ 'btn-primary' if sent else 'btn-view' }}" href="{{ url_for('admin_replacements', sent=1) }}">Отправленные</a>
-            {% if not sent %}
+            <a class="btn {{ 'btn-primary' if archived else 'btn-view' }}" href="{{ url_for('admin_replacements', archived=1) }}">Снятые со сверки</a>
+            {% if not sent and not archived %}
                 {% if records %}
                 <form method="post" action="{{ url_for('batch_check_replacements') }}"
                       onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = 'Проверяем…'">
@@ -99,6 +100,12 @@
                 <dl>
                     <dt>Забрали</dt><dd>{{ review.checked[0].serial }} / {{ review.checked[0].gos }} / {{ review.checked[0].iot }}</dd>
                     <dt>Отдали</dt><dd>{{ review.checked[1].serial }} / {{ review.checked[1].gos }} / {{ review.checked[1].iot }}</dd>
+                </dl>
+            {% elif review.state == 'archived' %}
+                <p class="ui-notice">Снята со сверки · {{ review.archived_at[:16]|replace('T', ' ') }} · {{ review.archived_by }}. Отчёт мастера сохранён.</p>
+                <dl>
+                    <dt>Забрали</dt><dd>{{ bikes[0].serial }} / {{ bikes[0].gos }} / {{ bikes[0].iot }}</dd>
+                    <dt>Отдали</dt><dd>{{ bikes[1].serial }} / {{ bikes[1].gos }} / {{ bikes[1].iot }}</dd>
                 </dl>
             {% elif review.state == 'sending' %}
                 <p class="ui-notice ui-notice--warning">Нужно подтвердить результат предыдущей отправки.</p>
@@ -169,6 +176,13 @@
                     <button class="btn btn-primary" type="submit" id="send-reviewed">{{ 'Повторить отправку' if review.state == 'sending' else 'Отправить в «Замены вело»' }}</button>
                 </form>
             {% endif %}
+            {% if not record.sent and review.state not in ('sending', 'archived') %}
+                <form class="review-action" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="archive">
+                    <button class="btn btn-view" type="submit">Снять со сверки</button>
+                </form>
+            {% endif %}
             {% if review.history %}
                 <details>
                     <summary>История сверки</summary>
@@ -181,7 +195,7 @@
             {% endif %}
         </section>
     {% elif records %}
-        {% if not sent %}
+        {% if not sent and not archived %}
         <div class="review-summary">
             <span>Ждут сверки <strong>{{ waiting }}</strong></span>
             <span class="review-badge review-badge--issues">С расхождениями {{ problem }}</span>
@@ -197,7 +211,7 @@
         {% endif %}
         <div class="ui-table-scroll">
         <table class="review-table">
-            <thead><tr>{% if not sent %}<th>Выбор</th>{% endif %}<th>Заявка</th><th>Мастер</th><th>Даркстор</th><th>Забрали</th><th>Отдали</th><th>Статус</th></tr></thead>
+            <thead><tr>{% if not sent and not archived %}<th>Выбор</th>{% endif %}<th>Заявка</th><th>Мастер</th><th>Даркстор</th><th>Забрали</th><th>Отдали</th><th>Статус</th></tr></thead>
             <tbody>
             {% for record in records %}
                 {% set task = record.task %}
@@ -205,7 +219,7 @@
                 {% set bikes = record.review.bikes or [data.old_data, data.new_data] %}
                 {% set state = record.review.state or '' %}
                 <tr class="{{ {'issues': 'review-problem-row', 'checked': 'review-ready-row'}.get(state, '') }}">
-                    {% if not sent %}
+                    {% if not sent and not archived %}
                     <td class="review-select-cell">
                         {% if record.selectable %}
                         <input type="checkbox" form="send-selected" name="selection" value="{{ task.uid }}:{{ record.review.version }}"
@@ -217,7 +231,7 @@
                     <td>{{ data.master }}</td><td>{{ record.review.darks_number or data.darks_number }} {{ record.review.address or data.address }}</td>
                     {% for bike in bikes %}<td><span class="review-plate">{{ (bike.gos or '—')|upper }}</span><br><small>{{ bike.serial or '—' }} · {{ bike.iot or '—' }}</small></td>{% endfor %}
                     <td class="review-status">
-                        <span class="review-badge review-badge--{{ state }}">{{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'recheck': 'Повторить сверку', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google'}.get(state, 'Ждёт сверки') }}</span>
+                        <span class="review-badge review-badge--{{ state }}">{{ {'checked': 'Готово к отправке', 'issues': 'Нужно исправить', 'recheck': 'Повторить сверку', 'sending': 'Проверить отправку', 'sent': 'Отправлено в Google', 'archived': 'Снята со сверки'}.get(state, 'Ждёт сверки') }}</span>
                         {% if state == 'issues' and record.review.issues %}
                             <small>{{ record.review.issues[0] }}{% if record.review.issues|length > 1 %} · Ещё {{ record.review.issues|length - 1 }} в карточке{% endif %}</small>
                         {% endif %}
@@ -227,7 +241,7 @@
             </tbody>
         </table></div>
     {% else %}
-        <p>{{ 'Отправленных замен пока нет.' if sent else 'Замен на сверку пока нет.' }}</p>
+        <p>{{ 'Отправленных замен пока нет.' if sent else 'Снятых со сверки замен пока нет.' if archived else 'Замен на сверку пока нет.' }}</p>
     {% endif %}
 </main>
 <script>

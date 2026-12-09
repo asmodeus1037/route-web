@@ -654,7 +654,7 @@ def evacuation_journal_save(task, create=False, review_only=False):
         return row[0] if not row[1] else None
 
 
-def replacement_reviews(uid=None, sent=False):
+def replacement_reviews(uid=None, sent=False, archived=False):
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '8s'")
         if uid is None:
@@ -664,10 +664,17 @@ def replacement_reviews(uid=None, sent=False):
                     WHERE review IS NOT NULL AND registry_sent_at IS NOT NULL
                     ORDER BY registry_sent_at DESC LIMIT 100
                 """)
+            elif archived:
+                cur.execute("""
+                    SELECT task, original, review, registry_sent_at FROM evacuation_journal
+                    WHERE registry_sent_at IS NULL AND review->>'state' = 'archived'
+                    ORDER BY review->>'archived_at' DESC LIMIT 100
+                """)
             else:
                 cur.execute("""
                     SELECT task, original, review, registry_sent_at FROM evacuation_journal
                     WHERE review IS NOT NULL AND registry_sent_at IS NULL
+                      AND review->>'state' IS DISTINCT FROM 'archived'
                     ORDER BY task->>'qid' DESC
                 """)
         else:
@@ -712,6 +719,7 @@ def replacement_waiting_count(review_source):
         cur.execute("""
             SELECT count(*) FROM evacuation_journal
             WHERE review IS NOT NULL AND registry_sent_at IS NULL
+              AND review->>'state' IS DISTINCT FROM 'archived'
               AND (COALESCE(review->>'state', '') NOT IN ('checked', 'sending')
                    OR (review->>'state'='checked' AND review->>'source' IS DISTINCT FROM %s))
         """, (review_source,))

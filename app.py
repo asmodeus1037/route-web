@@ -8984,8 +8984,9 @@ def admin_replacements():
         abort(403)
     uid = request.args.get('uid', '')
     sent = request.args.get('sent') == '1'
+    archived = request.args.get('archived') == '1' and not sent
     try:
-        records = db.replacement_reviews(uid or None, sent=sent)
+        records = db.replacement_reviews(uid or None, sent=sent, archived=archived)
     except Exception as exc:
         logger.warning('Журнал сверки замен: %s', type(exc).__name__)
         return render_template('admin_replacements.html', records=[], unavailable=True), 503
@@ -8994,7 +8995,7 @@ def admin_replacements():
     for record in records:
         review = record['review']
         record['selectable'] = not record['sent'] and replacement_can_send(review)
-        if not record['sent'] and review.get('source') != REPLACEMENT_REVIEW_SOURCE and review.get('state') != 'sending':
+        if not record['sent'] and review.get('source') != REPLACEMENT_REVIEW_SOURCE and review.get('state') not in ('sending', 'archived'):
             record['review'] = {**review, 'state': 'recheck' if review else '', 'suggestions': [], 'comparison': [],
                                 'issues': []}
     if not sent and not uid:
@@ -9003,6 +9004,7 @@ def admin_replacements():
     problem = sum(record['review'].get('state') == 'issues' for record in records)
     ready = sum(record['review'].get('state') == 'checked' for record in records)
     return render_template('admin_replacements.html', records=records, detail=bool(uid), csrf=csrf_token(), sent=sent,
+                           archived=archived,
                            waiting=waiting, problem=problem, ready=ready,
                            sheet_url=f'https://docs.google.com/spreadsheets/d/{REPLACEMENT_BOOK_ID}/edit#gid={REPLACEMENT_GID}')
 
@@ -9205,7 +9207,7 @@ def review_replacement(uid):
         abort(403)
     back = url_for('admin_replacements', uid=uid)
     action = request.form.get('action')
-    if action not in ('check', 'send'):
+    if action not in ('check', 'send', 'archive'):
         abort(400)
     try:
         with data_file_lock('replacement'):
@@ -9217,6 +9219,18 @@ def review_replacement(uid):
             if record['sent']:
                 flash('Эта замена уже отправлена в Google.')
                 return redirect(back, code=303)
+            if review.get('state') == 'archived':
+                flash('Эта замена уже снята со сверки.')
+                return redirect(back, code=303)
+            if action == 'archive':
+                if review.get('state') == 'sending':
+                    flash('Сначала подтвердите результат предыдущей отправки в Google.')
+                    return redirect(back, code=303)
+                db.save_replacement_review(uid, {**review, 'state': 'archived',
+                                                 'archived_at': get_msk_now().isoformat(),
+                                                 'archived_by': session.get('master_login')})
+                flash('Замена снята со сверки. Отчёт мастера сохранён.')
+                return redirect(url_for('admin_replacements'), code=303)
             if action == 'check':
                 if review.get('state') == 'sending':
                     flash('Сначала повторите отправку, чтобы проверить, принял ли Google предыдущую запись.')
