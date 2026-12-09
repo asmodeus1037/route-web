@@ -302,7 +302,6 @@ function submitEvacuation(name, darksNumber, uid, gos) {
 // ============================================================
 var OUTBOX_KEY = 'master_outbox_v1';
 var outboxFlushing = false;
-var lastOutboxAttempt = null;
 
 function readOutbox() {
     try {
@@ -349,10 +348,11 @@ function renderOutboxBar() {
         document.body.insertBefore(bar, document.body.firstChild);
     }
     bar.style.display = items.length ? 'block' : 'none';
-    var rejected = items.find(function(item) { return item.error; });
-    bar.textContent = rejected
-        ? 'Не принято сервером (' + rejected.uid + '): ' + rejected.error + '. Данные сохранены на телефоне.'
-        : 'Ждут подтверждения сервера: ' + items.length + '. Отправятся при восстановлении связи.';
+    var review = items.filter(function(item) { return item.needsReview; }).length;
+    var waiting = items.length - review;
+    bar.textContent = items.length ? 'Сохранено на телефоне. '
+        + (waiting ? 'Ждут подтверждения сервера: ' + waiting + '. ' : '')
+        + (review ? 'Нужна сверка: ' + review + '.' : '') : '';
     if (items.length) {
         var exportButton = document.createElement('button');
         exportButton.type = 'button';
@@ -421,41 +421,48 @@ function readJsonResponse(response) {
     return response.json();
 }
 
-function flushOutbox() {
+async function flushOutbox() {
     if (outboxFlushing || !navigator.onLine) return;
-    var items = masterOutbox();
-    if (!items.length) return;
     outboxFlushing = true;
-    var lastIndex = items.findIndex(function(item) { return item.id === lastOutboxAttempt; });
-    var item = items[(lastIndex + 1) % items.length];
-    lastOutboxAttempt = item.id;
-    var opts = { method: item.method || 'POST', credentials: 'same-origin' };
-    if (item.body) {
-        opts.body = item.body;
-        opts.headers = { 'Content-Type': item.contentType || 'application/x-www-form-urlencoded' };
-    }
-    fetch(item.url, opts)
-        .then(readJsonResponse)
-        .then(function(data) {
-            outboxFlushing = false;
-            if (data && data.success === true) {
-                writeOutbox(readOutbox().filter(function(x) { return x.id !== item.id; }));
-                lastOutboxAttempt = null;
-                showToast('Сервер принял результат');
-                flushOutbox();
-            } else {
-                var error = (data && data.error) || 'Сервер не подтвердил отправку';
+    var attempted = new Set();
+    var accepted = 0;
+    try {
+        while (navigator.onLine) {
+            var item = masterOutbox().find(function(entry) {
+                return !entry.needsReview && !attempted.has(entry.id);
+            });
+            if (!item) break;
+            attempted.add(item.id);
+            var controller = new AbortController();
+            var timeout = setTimeout(function() { controller.abort(); }, 12000);
+            try {
+                var opts = { method: item.method || 'POST', credentials: 'same-origin', signal: controller.signal };
+                if (item.body) {
+                    opts.body = item.body;
+                    opts.headers = { 'Content-Type': item.contentType || 'application/x-www-form-urlencoded' };
+                }
+                var response = await fetch(item.url, opts);
+                var data = await readJsonResponse(response);
                 var pending = readOutbox();
                 var saved = pending.find(function(action) { return action.id === item.id; });
-                if (saved && saved.error !== error) {
-                    saved.error = error;
+                if (saved && data && data.success === true) {
+                    writeOutbox(pending.filter(function(action) { return action.id !== item.id; }));
+                    accepted += 1;
+                } else if (saved && data && data.error) {
+                    saved.error = data.error;
+                    saved.needsReview = data.needs_review === true;
                     writeOutbox(pending);
                 }
+            } catch (error) {
+                // Keep the result and continue with the next operation.
+            } finally {
+                clearTimeout(timeout);
             }
-        })
-        .catch(function() {
-            outboxFlushing = false;
-        });
+        }
+    } finally {
+        outboxFlushing = false;
+        if (accepted) showToast(accepted === 1 ? 'Принято сервером' : 'Принято сервером: ' + accepted);
+    }
 }
 
 function sendOrQueue(opts) {

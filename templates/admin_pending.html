@@ -14,7 +14,8 @@
     <p><a href="/admin">← В админку</a></p>
     <h1>Не дошло до таблицы</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
-    <p>Здесь видны операции, которые сервер ещё отправляет в Google автоматически. Для ручной отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
+    <p>Здесь видны принятые операции, которые ждут Google. Если указано «Нужна сверка записи», проверьте соответствующий лист перед повторной записью. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
+    <p><strong>Принято сервером, ждёт Google: {{ rows|length }}</strong></p>
     {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
     {% if notice %}<p class="ui-notice" role="status">{{ notice }}</p>{% endif %}
     {% if error %}
@@ -41,6 +42,12 @@
                 {% if row.bikes %}
                 <div>Забрали {{ row.bikes[0] }}</div>
                 <div>Отдали {{ row.bikes[1] }}</div>
+                {% endif %}
+                {% if row.manual_google_review %}
+                <form method="post">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <button class="btn btn-view" type="submit" name="confirmed_uid" value="{{ row.uid }}">Запись в Google проверена</button>
+                </form>
                 {% endif %}
             </td>
         </tr>

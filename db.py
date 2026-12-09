@@ -654,6 +654,14 @@ def evacuation_journal_save(task, create=False, review_only=False):
         return row[0] if not row[1] else None
 
 
+def evacuation_original(uid):
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '4s'")
+        cur.execute("SELECT original FROM evacuation_journal WHERE uid=%s", (uid,))
+        row = cur.fetchone()
+        return row[0] if row else None
+
+
 def replacement_reviews(uid=None, sent=False, archived=False):
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '8s'")

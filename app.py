@@ -4694,7 +4694,15 @@ def load_ops():
     return list(items or [])
 
 def save_ops(items):
-    write_cache(OPS_FILE, {'items': list(items or [])[-400:]})
+    items = list(items or [])
+    retained = [item for item in items[:-400] if item.get('pending_google')] + items[-400:]
+    path = get_cache_path(OPS_FILE)
+    temporary = path + '.tmp'
+    with open(temporary, 'w', encoding='utf-8') as file:
+        json.dump({'items': retained, 'updated_at': get_msk_now().isoformat()}, file, ensure_ascii=False)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, path)
 
 def ops_alert_count(items=None):
     rows = load_ops() if items is None else items
@@ -5096,9 +5104,6 @@ def lookup_catalog_bike(token):
 
 def finish_transit_ticket(ticket, master, note):
     uid = ticket.get('uid')
-    update_ticket_in_admin_cache(uid, 'done', note, extra={'is_done': True, 'is_active': False})
-    remove_ticket_from_master_cache(master, uid)
-    refresh_master_caches_from_admin()
     add_to_queue({
         'uid': uid,
         'source': ticket.get('source') or source_of(uid),
@@ -5112,6 +5117,21 @@ def finish_transit_ticket(ticket, master, note):
             'gos': ticket.get('gos') or '',
         },
     })
+    update_ticket_in_admin_cache(uid, 'done', note, extra={'is_done': True, 'is_active': False})
+    remove_ticket_from_master_cache(master, uid)
+    refresh_master_caches_from_admin()
+
+
+def transit_result_lock(view):
+    @wraps(view)
+    def handle(name, uid):
+        if session.get('master_name') != name:
+            return jsonify({'success': False, 'error': 'Доступ запрещён'}), 403
+        with data_file_lock('transit-result', blocking=False) as acquired:
+            if not acquired:
+                return jsonify(success=False, error='Сервер принимает другую операцию Транзита. Отправка повторится.'), 503
+            return view(name, uid)
+    return handle
 
 @app.route('/api/transit_bike')
 @login_required
@@ -5128,34 +5148,40 @@ def api_transit_bike():
 
 @app.route('/master/<name>/supply/<uid>', methods=['POST'])
 @login_required
+@transit_result_lock
 def master_supply_done(name, uid):
-    if session.get('master_name') != name:
-        return jsonify({'success': False, 'error': 'Доступ запрещён'})
     ticket = find_cached_ticket(uid) or {}
     apply_transit_meta(ticket)
-    if ticket.get('status') != 'supply':
-        return jsonify({'success': False, 'error': 'Это не поставка'})
+    body = request.get_json(silent=True) or {}
+    receipt = transit_result_receipt(uid, ticket, 'Поставка', 'supply', body, name)
+    if receipt is not None:
+        return receipt
     try:
-        qty = int((request.json or {}).get('qty') or 0)
+        qty = int(body.get('qty') or 0)
     except (TypeError, ValueError):
         qty = 0
     if qty < 1 or qty > 200:
         return jsonify({'success': False, 'error': 'Укажите количество велосипедов'})
     akb = qty * 2
     date = get_msk_now().strftime('%d.%m.%Y')
+    pending_google = []
     try:
         append_operation_summary(date, 'Поставка', ticket.get('company') or '', ticket.get('darks') or '', qty, akb, '')
     except Exception as exc:
+        pending_google.append('Итоги операций')
         logger.warning(f'Итог поставки не записался: {exc}')
     try:
         append_repair_operation(date, 'Поставка', ticket.get('company') or '', ticket.get('darks') or '', qty, akb, '', f'{qty} вело, {akb} акб')
     except Exception as exc:
+        pending_google.append('Поставки и вывозы')
         logger.warning(f'Поставка в «Система ремонта ВВ» не записалась: {exc}')
-    finish_transit_ticket(ticket, name, f'Поставка: {qty} вело, {akb} АКБ')
     remember_operation({
         'id': uid,
         'date': date,
         'operation': 'Поставка',
+        'master_result': body,
+        'master': name,
+        'pending_google': pending_google,
         'company': ticket.get('company') or '',
         'darks': str(ticket.get('darks') or ''),
         'bikes': qty,
@@ -5166,18 +5192,41 @@ def master_supply_done(name, uid):
         'remind_done': False,
         'text': '',
     })
+    finish_transit_ticket(ticket, name, f'Поставка: {qty} вело, {akb} АКБ')
     return jsonify({'success': True})
+
+
+def transit_result_receipt(uid, ticket, operation, active_status, body, master):
+    existing = next((item for item in reversed(load_ops())
+                     if str(item.get('id')) == uid and item.get('operation') == operation), None)
+    if existing is not None and 'master_result' in existing:
+        if existing['master_result'] != body:
+            return jsonify(success=False, needs_review=True,
+                           error='По заявке уже сохранён другой результат.'), 409
+        if ticket.get('status') == active_status:
+            finish_transit_ticket(ticket, master, f"{operation}: {existing['bikes']} вело, {existing['akb']} АКБ")
+        result = {'success': True, 'message': 'Этот результат уже принят сервером'}
+        if active_status == 'pickup':
+            result['doc'] = bool(existing.get('doc'))
+        return jsonify(result)
+    if ticket.get('status') == active_status:
+        return None
+    if not ticket:
+        return jsonify(success=False, error='Сервер пока не нашёл заявку. Отправка повторится.'), 503
+    return jsonify(success=False, needs_review=True,
+                   error='Статус заявки уже изменился. Сохранённые данные нужно сверить.'), 409
+
 
 @app.route('/master/<name>/pickup/<uid>', methods=['POST'])
 @login_required
+@transit_result_lock
 def master_pickup_done(name, uid):
-    if session.get('master_name') != name:
-        return jsonify({'success': False, 'error': 'Доступ запрещён'})
     ticket = find_cached_ticket(uid) or {}
     apply_transit_meta(ticket)
-    if ticket.get('status') != 'pickup':
-        return jsonify({'success': False, 'error': 'Это не вывоз'})
-    body = request.json or {}
+    body = request.get_json(silent=True) or {}
+    receipt = transit_result_receipt(uid, ticket, 'Вывоз', 'pickup', body, name)
+    if receipt is not None:
+        return receipt
     bikes = body.get('bikes') or []
     try:
         akb = int(body.get('akb') if body.get('akb') is not None else -1)
@@ -5210,11 +5259,13 @@ def master_pickup_done(name, uid):
     date = get_msk_now().strftime('%d.%m.%Y')
     company = ticket.get('company') or 'Vanta'
     log_rows = []
+    pending_google = []
     for bike in clean:
         log_rows.append([date, 'Вывоз', company, bike['darks'], bike['frame'], bike['gos'], bike['iot']])
     try:
         append_supply_log(log_rows)
     except Exception as exc:
+        pending_google.append('ПОСТАВКА/ВЫВОЗ вело')
         logger.warning(f'Вывоз в таблицу не записался: {exc}')
     link = ''
     local_name = ''
@@ -5226,17 +5277,21 @@ def master_pickup_done(name, uid):
     try:
         append_operation_summary(date, 'Вывоз', company, ticket.get('darks') or '', len(clean), akb, link)
     except Exception as exc:
+        pending_google.append('Итоги операций')
         logger.warning(f'Итог вывоза не записался: {exc}')
     plates = ', '.join(bike['gos'] for bike in clean if bike.get('gos'))
     try:
         append_repair_operation(date, 'Вывоз', company, ticket.get('darks') or '', len(clean), akb, link, plates)
     except Exception as exc:
+        pending_google.append('Поставки и вывозы')
         logger.warning(f'Вывоз в «Система ремонта ВВ» не записался: {exc}')
-    finish_transit_ticket(ticket, name, f'Вывоз: {len(clean)} вело, {akb} АКБ')
     remember_operation({
         'id': uid,
         'date': date,
         'operation': 'Вывоз',
+        'master_result': body,
+        'master': name,
+        'pending_google': pending_google,
         'company': company,
         'darks': str(ticket.get('darks') or ''),
         'bikes': len(clean),
@@ -5247,6 +5302,7 @@ def master_pickup_done(name, uid):
         'remind_done': False,
         'text': '',
     })
+    finish_transit_ticket(ticket, name, f'Вывоз: {len(clean)} вело, {akb} АКБ')
     return jsonify({'success': True, 'doc': bool(local_name)})
 
 @app.route('/master/<name>/gai/<uid>', methods=['POST'])
@@ -6743,16 +6799,20 @@ def pending_delivery_rows():
         queue_data['last_error'] = 'Журнал замен сейчас недоступен. Список может быть неполным.'
     rows = []
     for task in queue_data.get('tasks') or []:
-        if task.get('type') == 'status_update':
-            continue
         data = task.get('data') or {}
+        delivery_steps = task.get('delivery_steps') or []
+        is_evacuation = bool(data.get('evacuation_delivery'))
+        if is_evacuation:
+            what = ('Ждёт записи статуса или отчёта' if 'report' in delivery_steps
+                    else 'Ждёт записи в журнал Транзита')
+        else:
+            what = 'Ждёт записи статуса' if task.get('type') == 'status_update' else report_label(task)
         rows.append({
-            'kind': 'Эвакуация' if data.get('evacuation_delivery') else 'Заявка',
+            'kind': 'Эвакуация' if is_evacuation else 'Заявка',
             'master': data.get('master') or '',
             'uid': task.get('uid') or '',
-            'what': 'Запись в журнал эвакуаций' if data.get('evacuation_delivery') else report_label(task),
-            'note': task.get('delivery_error') if data.get('evacuation_delivery') and not task.get('needs_review')
-                    else data.get('parts') or data.get('reason') or data.get('detail') or '',
+            'what': what,
+            'note': task.get('delivery_error') or data.get('parts') or data.get('reason') or data.get('detail') or '',
             'bikes': [
                 ' / '.join(str(data[key].get(field) or '—') for field in ('serial', 'gos', 'iot'))
                 for key in ('old_data', 'new_data') if data.get('evacuation_delivery')
@@ -6772,6 +6832,17 @@ def pending_delivery_rows():
             'what': ', '.join(where) or 'отчёт смены',
             'note': row.get('error') or item.get('status_label') or '',
         })
+    for item in load_ops():
+        if not item.get('pending_google'):
+            continue
+        rows.append({
+            'kind': item['operation'],
+            'master': item.get('master') or '',
+            'uid': item.get('id') or '',
+            'what': 'Нужна сверка записи: ' + ', '.join(item['pending_google']),
+            'note': f"ДС {item.get('darks') or '—'} · Вело {item.get('bikes', '—')} · АКБ {item.get('akb', '—')}",
+            'manual_google_review': True,
+        })
     return rows, queue_data.get('last_error') or '', queue_data.get('last_error_at') or ''
 
 @app.route('/admin/pending', methods=['GET', 'POST'])
@@ -6782,6 +6853,20 @@ def admin_pending():
     notice = ''
     error = ''
     if request.method == 'POST':
+        if request.form.get('confirmed_uid'):
+            if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+                abort(403)
+            uid = request.form['confirmed_uid']
+            with _ops_lock:
+                items = load_ops()
+                for item in items:
+                    if str(item.get('id')) == uid and item.get('pending_google'):
+                        item['google_review'] = {'sheets': item.pop('pending_google'),
+                                                 'at': get_msk_now().isoformat(),
+                                                 'by': session.get('master_login')}
+                save_ops(items)
+            flash('Сверка записи в Google отмечена.')
+            return redirect(url_for('admin_pending'), code=303)
         try:
             flush_queue()
             retry_pending_shifts()
@@ -6791,7 +6876,8 @@ def admin_pending():
     rows, last_error, last_at = pending_delivery_rows()
     if not error and last_error and rows:
         error = last_error
-    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at)
+    return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
+                           csrf=csrf_token())
 
 
 @app.post('/admin/pending/evacuation')
@@ -9321,8 +9407,19 @@ def master_evacuation_replace():
         if not new_data.get('serial') or not new_data.get('gos') or not new_data.get('iot'):
             return jsonify({'success': False, 'error': 'Заполните все поля НОВОГО велосипеда'}), 400
         with data_file_lock('evacuation-accept'):
-            if swap_already_done(uid):
-                return jsonify({'success': True, 'message': 'Замена уже принята'})
+            original = db.evacuation_original(uid)
+            if original:
+                saved = original.get('data') or {}
+                if (not same_master(saved.get('master'), master_name)
+                        or str(saved.get('darks_number')) != str(darks_number)
+                        or saved.get('old_data') != old_data or saved.get('new_data') != new_data):
+                    return jsonify(success=False, needs_review=True,
+                                   error='В журнале уже есть другой результат по этой заявке.'), 409
+                if swap_already_done(uid):
+                    return jsonify(success=True, message='Этот результат уже принят сервером')
+            elif swap_already_done(uid):
+                return jsonify(success=False, needs_review=True,
+                               error='Заявка уже закрыта. Сервер не смог сверить сохранённые номера.'), 409
             ticket = find_cached_ticket(uid) or {}
             queued = any(
                 task.get('uid') == uid and (task.get('data') or {}).get('evacuation_delivery')
