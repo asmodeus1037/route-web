@@ -49,10 +49,12 @@ def now_text():
     return datetime.now(MSK).strftime('%d.%m.%Y %H:%M')
 
 
-def shop_file():
-    folder = '/data/cache' if os.path.isdir('/data') else os.path.join(os.path.dirname(__file__), 'cache')
+def shop_file(pilot=None):
+    folder = os.environ.get('ROUTE_CACHE_DIR') or ('/data/cache' if os.path.isdir('/data') else os.path.join(os.path.dirname(__file__), 'cache'))
+    if pilot is None:
+        pilot = current_app.config.get('SHOP_PILOT')
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, 'shop_pilot_standalone.json' if current_app.config.get('SHOP_PILOT') else 'shop.json')
+    return os.path.join(folder, 'shop_pilot_standalone.json' if pilot else 'shop.json')
 
 
 def empty_state():
@@ -293,7 +295,9 @@ def home():
                            role=session['role'], name=session.get('display_name') or session['master_name'], query=query, view=view,
                            csrf=csrf, can_review=can_review, can_repair=can_repair,
                            totals=totals, personal=personal, reworks=reworks if can_review else [],
-                           pilot=current_app.config.get('SHOP_PILOT'))
+                           pilot=current_app.config.get('SHOP_PILOT'),
+                           articles=current_app.config['WORKSHOP_STOCK'](current_app.config.get('SHOP_PILOT')) if can_repair else [],
+                           non_stock=sorted(NON_STOCK_PARTS))
 
 
 def submitted_bike(state, statuses):
@@ -337,12 +341,26 @@ def finish():
             or bool(chosen) == no_parts):
         flash('Укажите результат ремонта и количество деталей либо отметьте «Без запчастей».')
         return redirect(url_for('shop.home', view='queue'))
-    with shop_lock():
+    with shop_lock(), current_app.config['WORKSHOP_STOCK_LOCK']():
         state = load_state()
         bike = submitted_bike(state, ('РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'))
         if bike:
             if not owns_bike(bike):
                 abort(403)
+            chosen_articles = {}
+            totals = {}
+            available = {row['key']: row['qty'] for row in current_app.config['WORKSHOP_STOCK'](current_app.config.get('SHOP_PILOT'))}
+            for part, qty in chosen.items():
+                if part in NON_STOCK_PARTS:
+                    continue
+                key = request.form.get('article_' + part)
+                if current_app.config.get('SHOP_PILOT') and not key and not available:
+                    continue
+                totals[key] = totals.get(key, 0) + qty
+                if key not in available or totals[key] > available[key]:
+                    flash('Выберите артикул с достаточным остатком для «' + part + '».')
+                    return redirect(url_for('shop.home', view='queue'))
+                chosen_articles[part] = key
             bike['master_id'] = session.get('account_id') or session['master_login']
             bike['attempt'] = bike.get('attempt', 0) + 1
             parts_text = ', '.join(
@@ -355,7 +373,7 @@ def finish():
                 if part in NON_STOCK_PARTS:
                     continue
                 state.setdefault('uses', []).append({
-                    'time': now_text(), 'sn': bike['sn'], 'who': name, 'part': part, 'qty': qty,
+                    'time': now_text(), 'sn': bike['sn'], 'who': name, 'part': part, 'qty': qty, 'article_key': chosen_articles.get(part),
                     'repair_id': bike['repair_id'], 'attempt': bike['attempt'],
                 })
             save_state(state)

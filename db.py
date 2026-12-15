@@ -132,6 +132,7 @@ def mirror_event(task):
         data.get('gos') or '',
         data.get('note') or data.get('parts') or data.get('reason') or data.get('status') or '',
         data.get('new_status') or '',
+        data.get('accepted_at_iso') or datetime.now().astimezone().isoformat(),
     )
     with _lock:
         _events.append(row)
@@ -163,7 +164,7 @@ def mirror_replacement(item):
     _wake.set()
 
 
-def reconcile_from_sheet(tickets):
+def reconcile_from_sheet(tickets, confirmed, protected=()):
     """Таблица становится списком заявок. Чего в ней нет, в базе закрывается."""
     if not _state['configured'] or psycopg2 is None:
         raise RuntimeError('База не настроена')
@@ -174,18 +175,24 @@ def reconcile_from_sheet(tickets):
         raise RuntimeError('В таблице нет заявок, базу не трогаю')
     conn = _connect()
     try:
-        _upsert_tickets(conn, rows)
         with conn.cursor() as cur:
+            present_in_sheet = uids + list(protected)
+            cur.execute("SELECT uid FROM tickets WHERE NOT (uid = ANY(%s)) AND COALESCE(status, '') <> 'done' FOR UPDATE", (present_in_sheet,))
+            missing = sorted(item[0] for item in cur.fetchall())
+            if missing and missing != sorted(confirmed):
+                conn.rollback()
+                return missing
             cur.execute(
                 """
                 UPDATE tickets
                 SET status = 'done', updated_at = now()
-                WHERE NOT (uid = ANY(%s))
+                WHERE uid = ANY(%s)
                   AND COALESCE(status, '') <> 'done'
                 """,
-                (uids,),
+                (missing,),
             )
             closed = cur.rowcount
+        _upsert_tickets(conn, rows)
         conn.commit()
         with _lock:
             _state['connected'] = True
@@ -952,7 +959,7 @@ def _insert_events(conn, rows):
         execute_values(
             cur,
             """
-            INSERT INTO work_log (uid, action, source, master, darks, gos, note, new_status)
+            INSERT INTO work_log (uid, action, source, master, darks, gos, note, new_status, created_at)
             VALUES %s
             """,
             rows,

@@ -150,7 +150,9 @@
     <article class="card"><div class="meta">В этом списке пусто.</div></article>
     {% endfor %}
     {% endif %}
+    <script type="application/json" id="warehouse-options">{{ articles|tojson }}</script>
+    <script type="application/json" id="non-stock-parts">{{ non_stock|tojson }}</script>
     <script type="application/json" id="workshop-parts">{{ parts|tojson }}</script>
-    <script src="/static/js/shop.js?v=1"></script>
+    <script src="/static/js/shop.js?v=2"></script>
 </body>
 </html>

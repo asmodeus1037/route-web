@@ -37,7 +37,8 @@
     {% if forced %}
     <p class="banner">Смена не закрыта. Маршрут откроется после этого отчёта.</p>
     {% endif %}
-    <p class="hint">За этот день в истории закрыто заявок: {{ closed_count }}</p>
+    <p class="hint">Закрыто заявок за смену — <strong>{{ closed_count }}</strong><br>
+      Велосипеда не было — {{ missing_count }} · На доработку — {{ followup_count }}</p>
     <form class="report" id="shiftForm">
         <div>
             <label>Время выхода на смену</label>

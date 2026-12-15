@@ -436,10 +436,11 @@ async function flushOutbox() {
             var controller = new AbortController();
             var timeout = setTimeout(function() { controller.abort(); }, 12000);
             try {
-                var opts = { method: item.method || 'POST', credentials: 'same-origin', signal: controller.signal };
+                var opts = { method: item.method || 'POST', credentials: 'same-origin', signal: controller.signal,
+                    headers: { 'X-Operation-ID': String(item.id) } };
                 if (item.body) {
                     opts.body = item.body;
-                    opts.headers = { 'Content-Type': item.contentType || 'application/x-www-form-urlencoded' };
+                    opts.headers['Content-Type'] = item.contentType || 'application/x-www-form-urlencoded';
                 }
                 var response = await fetch(item.url, opts);
                 var data = await readJsonResponse(response);

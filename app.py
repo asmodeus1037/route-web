@@ -1,4 +1,10 @@
 import csv
+import hashlib
+
+
+def secure_operation_key(value):
+    return hashlib.sha256(str(value).encode()).hexdigest()
+
 import io
 import os
 import re
@@ -8,8 +14,9 @@ import time
 import threading
 import fcntl
 from contextlib import contextmanager
+from operation_journal import OperationJournal
 import requests
-from flask import Response, Flask, abort, flash, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
+from flask import Response, Flask, abort, flash, has_request_context, render_template, request, redirect, url_for, jsonify, session, send_from_directory, send_file
 from datetime import datetime, timedelta
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
@@ -21,7 +28,7 @@ import secrets
 from functools import wraps
 from werkzeug.security import check_password_hash
 from parts_usage import part_usage
-from field_stats import event_kind, normalized_events, performance, report_time, team_closing_average
+from field_stats import TERMINAL, event_kind, normalized_events, performance, report_time, team_closing_average
 from field_schedule import field_calendar, schedule_activity, schedule_month_title, schedule_reports
 from route_plan import track_routes
 from field_parts import (FIELD_PARTS, FIELD_PART_DEFAULT_QUANTITIES, FIELD_PART_STOCK_NAMES,
@@ -77,8 +84,9 @@ PARTS.extend((name, 0) for name in FIELD_PARTS + LEGACY_FIELD_BEARINGS if name n
 PARTS_PRICE = dict(PARTS)
 PARTS_SET = set(PARTS_PRICE)
 CACHE_TTL = 300
-CACHE_DIR = "/data/cache"
+CACHE_DIR = os.environ.get("ROUTE_CACHE_DIR") or "/data/cache"
 app.secret_key = session_key(CACHE_DIR)
+operation_journal = OperationJournal(CACHE_DIR)
 
 app.config['MANAGEMENT_DATA_DIR'] = CACHE_DIR
 app.config['SHOP_PILOT'] = True
@@ -173,6 +181,8 @@ def is_supply(ticket):
     return 'аккумулятор' in text or 'зарядн' in text
 
 def apply_transit_meta(ticket):
+    if not ticket:
+        return ticket
     note = (ticket or {}).get('note') or ''
     company = (ticket or {}).get('company') or ''
     akb = (ticket or {}).get('akb_mode') or ''
@@ -231,8 +241,9 @@ def write_cache(filename, data):
     try:
         path = get_cache_path(filename)
         data['updated_at'] = get_msk_now().strftime('%Y-%m-%d %H:%M:%S')
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        temporary = path + '.' + secrets.token_hex(8) + '.tmp'
+        _write_json(temporary, data)
+        os.replace(temporary, path)
         return True
     except:
         return False
@@ -389,57 +400,58 @@ def apply_pending_queue(tickets):
         return tickets
     by_uid = {}
     for task in tasks:
-        uid = task.get('uid')
-        if uid:
-            by_uid[uid] = task
+        by_uid.setdefault(task.get('uid'), []).append(task)
     for ticket in tickets or []:
-        task = by_uid.get(ticket.get('uid'))
-        if not task:
-            continue
-        kind = task.get('type')
-        data = task.get('data') or {}
-        if kind == 'fail':
-            ticket['status'] = 'processed'
-            ticket['master'] = ''
-            ticket['is_done'] = False
-            ticket['is_active'] = True
-            if data.get('note'):
-                ticket['note'] = data.get('note')
-        elif kind == 'status_update':
-            if data.get('note_only'):
+        for task in by_uid.get(ticket.get('uid'), []):
+            kind = task.get('type')
+            data = task.get('data') or {}
+            if kind == 'assign':
+                ticket['master'] = data.get('master') or ''
+            elif kind == 'fail':
+                ticket['status'] = 'processed'
+                ticket['master'] = ''
+                ticket['is_done'] = False
+                ticket['is_active'] = True
                 if data.get('note'):
                     ticket['note'] = data.get('note')
-                continue
-            new_status = data.get('new_status') or 'pending'
-            ticket['status'] = new_status
-            ticket['is_done'] = new_status == 'done'
-            ticket['is_active'] = is_active_status(new_status)
-            if new_status != 'evacuation':
-                ticket['evac_reason'] = ''
-            if new_status == 'processed':
+            elif kind == 'status_update':
+                if data.get('note_only'):
+                    if data.get('note'):
+                        ticket['note'] = data.get('note')
+                    continue
+                new_status = data.get('new_status') or 'pending'
+                ticket['status'] = new_status
+                ticket['is_done'] = new_status == 'done'
+                ticket['is_active'] = is_active_status(new_status)
+                if new_status != 'evacuation':
+                    ticket['evac_reason'] = ''
+                if new_status == 'processed':
+                    ticket['master'] = ''
+                if data.get('write_master'):
+                    ticket['master'] = data.get('master') or ''
+                if data.get('note'):
+                    ticket['note'] = data.get('note')
+            elif kind == 'evacuation':
+                ticket['status'] = 'evacuation'
                 ticket['master'] = ''
-            if data.get('write_master'):
-                ticket['master'] = data.get('master') or ''
-            if data.get('note'):
-                ticket['note'] = data.get('note')
-        elif kind == 'evacuation':
-            ticket['status'] = 'evacuation'
-            ticket['master'] = ''
-            ticket['is_done'] = False
-            ticket['is_active'] = True
-            if data.get('reason'):
-                ticket['evac_reason'] = data.get('reason')
-        elif kind == 'redo':
-            ticket['status'] = 'todo'
-            ticket['master'] = ''
-            ticket['is_done'] = False
-            ticket['is_active'] = True
-            if data.get('note'):
-                ticket['note'] = data.get('note')
-        elif kind in ('done', 'replace_yes', 'evacuation_and_replace', 'transit_replace', 'transit_bulk_close'):
-            ticket['status'] = 'done'
-            ticket['is_done'] = True
-            ticket['is_active'] = False
+                ticket['is_done'] = False
+                ticket['is_active'] = True
+                if data.get('reason'):
+                    ticket['evac_reason'] = data.get('reason')
+            elif kind in ('redo', 'taken_no_replace', 'replace_no'):
+                ticket['status'] = 'todo'
+                if kind == 'redo':
+                    ticket['master'] = ''
+                ticket['is_done'] = False
+                ticket['is_active'] = True
+                if kind == 'taken_no_replace':
+                    ticket['note'] = f"ЗАБРАЛИ: {data.get('parts', '')} АКБ"
+                elif data.get('note') or data.get('reason'):
+                    ticket['note'] = data.get('note') or data.get('reason')
+            elif kind in ('done', 'replace_yes', 'evacuation_and_replace', 'transit_replace', 'transit_bulk_close'):
+                ticket['status'] = 'done'
+                ticket['is_done'] = True
+                ticket['is_active'] = False
     return tickets
 
 def merge_local_tickets(previous, fresh):
@@ -516,23 +528,21 @@ def same_master(left, right):
 
 RETIRED_MASTERS = {'антон', 'руслан'}
 
-def queue_clears_master(uid):
-    try:
-        tasks = read_queue().get('tasks') or []
-    except Exception:
-        return False
-    for task in tasks:
+def pending_assignment(uid, tasks):
+    for task in reversed(tasks):
         if task.get('uid') != uid:
             continue
         kind = task.get('type')
         data = task.get('data') or {}
         if kind in ('fail', 'evacuation', 'redo'):
-            return True
-        if kind == 'assign' and not (data.get('master') or '').strip():
-            return True
-        if kind == 'status_update' and data.get('write_master') and not (data.get('master') or '').strip():
-            return True
-    return False
+            return ''
+        if kind == 'assign' or (kind == 'status_update' and data.get('write_master')):
+            return (data.get('master') or '').strip()
+    return None
+
+
+def queue_clears_master(uid):
+    return pending_assignment(uid, read_queue().get('tasks') or []) == ''
 
 def forget_retired_caches():
     for name in ('Антон', 'Руслан'):
@@ -691,15 +701,16 @@ def enrich_tickets(tickets):
 def parse_created_date(date_str):
     if not date_str:
         return None
-    date_str = date_str.strip()
-    match = re.match(r'(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})', date_str)
-    if match:
-        return datetime(int(match.group(1)), int(match.group(2)), int(match.group(3)),
-                       int(match.group(4)), int(match.group(5)), int(match.group(6)), tzinfo=MSK)
-    match = re.match(r'(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})', date_str)
-    if match:
-        return datetime(int(match.group(3)), int(match.group(2)), int(match.group(1)),
-                       int(match.group(4)), int(match.group(5)), 0, tzinfo=MSK)
+    date_str = str(date_str).strip()
+    try:
+        match = re.match(r'(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})', date_str)
+        if match:
+            return MSK.localize(datetime(*map(int, match.groups())))
+        match = re.match(r'(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?', date_str)
+        if match:
+            return MSK.localize(datetime(int(match[3]), int(match[2]), int(match[1]), int(match[4]), int(match[5]), int(match[6] or 0)))
+    except ValueError:
+        return None
     return None
 
 def get_hours_since(created_str):
@@ -709,7 +720,7 @@ def get_hours_since(created_str):
     if not created:
         return 0
     delta = get_msk_now() - created
-    return round(delta.total_seconds() / 3600, 1)
+    return max(0, round(delta.total_seconds() / 3600, 1))
 
 def generate_ticket_id(date_str):
     if not date_str:
@@ -719,7 +730,7 @@ def generate_ticket_id(date_str):
         if not date_obj:
             return None
         date_part = date_obj.strftime('%d%m%y')
-        random_part = str(random.randint(1000, 9999))
+        random_part = str(secrets.randbelow(10**14)).zfill(14)
         return f"{date_part}-{random_part}"
     except:
         return None
@@ -1197,21 +1208,33 @@ def evacuation_reason(ticket):
 def notify_dark_event(darks, text, uid='', event=''):
     if not darks or not text:
         return
-    def run():
-        try:
-            requests.post(
-                f'{BOT_API_URL}/notify_event',
-                json={
-                    'darks': str(darks),
-                    'text': text,
-                    'uid': uid or '',
-                    'event': event or '',
-                },
-                timeout=8,
-            )
-        except Exception as e:
-            logger.warning(f'Не ушло сообщение куратору {darks}: {e}')
-    threading.Thread(target=run, daemon=True).start()
+    body = {'darks': str(darks), 'text': text, 'uid': uid, 'event': event}
+    generation = ''
+    if event != 'replaced':
+        generation = (request.headers.get('X-Operation-ID') if has_request_context() else '') or read_queue().get('event_generation', {}).get(uid, '')
+    body['event_id'] = secure_operation_key(json.dumps([body, generation], sort_keys=True))
+    key = body['event_id']
+    if operation_journal.register('notification', key, body) != 'done':
+        threading.Thread(target=retry_notifications, daemon=True).start()
+
+
+def retry_notifications():
+    with data_file_lock('curator-notifications', blocking=False) as acquired:
+        if not acquired:
+            return
+        for key, body, _ in operation_journal.pending('notification'):
+            try:
+                result = requests.post(f'{BOT_API_URL}/notify_event', json=body, timeout=12).json()
+                if result.get('uncertain'):
+                    raise ValueError('Telegram не подтвердил получение. Проверьте доставку куратору.')
+                if result.get('recipients') == 0:
+                    raise ValueError('У даркстора нет получателей. Проверьте привязку куратора.')
+                if not result.get('success') or not (result.get('confirmed') or result.get('count')):
+                    raise ValueError('Нет подтверждения доставки от Telegram')
+                operation_journal.mark('notification', key, 'done')
+            except (requests.RequestException, ValueError) as exc:
+                operation_journal.mark('notification', key, 'pending', str(exc))
+
 
 RATINGS_FILE = os.path.join(CACHE_DIR, "ratings.json")
 _rating_lock = threading.Lock()
@@ -1503,7 +1526,23 @@ def get_bike_type_by_gos_map():
             raise
     return _bike_type_cache['by_gos']
 
-def _read_tickets_from_google():
+def _read_tickets_from_google(strict=True, duplicates=None):
+    with data_file_lock('ticket-import'):
+        return read_ticket_sheets(strict, duplicates)
+
+
+def ticket_header_rows(rows, source, column, strict=True):
+    if source == 'Заявки бот' and rows and _sheet_cell(rows[0], 0).isdigit() and _sheet_cell(rows[0], 1):
+        uid = _sheet_cell(rows[0], column)
+        if re.fullmatch(r'[0-9]{6}-[0-9]+', uid) or (not uid and parse_created_date(_sheet_cell(rows[0], 5))):
+            return 0
+    header = _sheet_cell(rows[0], column).lower() if rows else ''
+    if strict and not any(term in header for term in ('номер', 'id', 'идентификатор', '№', 'заявк', 'обращен')):
+        raise ValueError(f'В листе «{source}» не подтверждён столбец номера заявки. Сверка остановлена.')
+    return 1
+
+
+def read_ticket_sheets(strict, duplicates=None):
     global darks_ref
     sheet_client = get_sheet_client()
     tickets = []
@@ -1514,8 +1553,9 @@ def _read_tickets_from_google():
         try:
             worksheet = sheet_client.worksheet(sheet_name)
             rows = worksheet.get_all_values()
-            if len(rows) > 1:
-                for idx, row in enumerate(rows[1:], start=2):
+            offset = ticket_header_rows(rows, sheet_name, 10, strict)
+            if len(rows) > offset:
+                for idx, row in enumerate(rows[offset:], start=offset + 1):
                     if len(row) < 6 or not row[0].strip():
                         continue
                     if row[0].strip() in ('Номер дарка', 'Номер_дарка'):
@@ -1563,8 +1603,10 @@ def _read_tickets_from_google():
                         if uid:
                             try:
                                 worksheet.update_cell(idx, 11, uid)
-                            except:
-                                pass
+                                if worksheet.cell(idx, 11).value != uid:
+                                    raise ValueError('Google не подтвердил номер заявки')
+                            except Exception:
+                                raise RuntimeError(f'Не подтверждён номер заявки в {sheet_name}, строка {idx}')
                     written = row[11].strip() if len(row) > 11 else ''
                     direction = (darks_ref.get(darks_num) or {}).get('direction') or written
                     display_desc = row[2].strip() if len(row) > 2 else ''
@@ -1611,16 +1653,16 @@ def _read_tickets_from_google():
                     apply_transit_meta(tickets[-1])
         except Exception as e:
             logger.error(f"Ошибка чтения '{sheet_name}': {e}")
-            if is_quota_error(e):
-                raise
+            raise
 
-    
     try:
         worksheet = sheet_client.worksheet("Импорт М4")
         rows = worksheet.get_all_values()
+        if strict:
+            ticket_header_rows(rows, "Импорт М4", 1)
         if len(rows) > 1:
             for idx, row in enumerate(rows[1:], start=2):
-                if len(row) < 15:
+                if len(row) < 2 or not str(row[1]).strip():
                     continue
                 obj = row[4].strip() if len(row) > 4 else ''
                 darks_match = re.search(r'^(\d{4})', obj)
@@ -1695,9 +1737,23 @@ def _read_tickets_from_google():
                 })
     except Exception as e:
         logger.error(f"Ошибка чтения 'Импорт М4': {e}")
-        if is_quota_error(e):
-            raise
+        raise
     
+    by_id = {}
+    for ticket in tickets:
+        if ticket.get('uid'):
+            by_id.setdefault(ticket['uid'], []).append(ticket)
+    conflicts = {
+        uid: [{'source': t['source'], 'row': t['row_index'], 'status': t['status'], 'darks': t.get('darks', '')}
+              for t in group]
+        for uid, group in by_id.items() if len(group) > 1
+    }
+    if duplicates is not None:
+        duplicates.update(conflicts)
+    if conflicts != (read_cache('ticket_conflicts.json') or {}).get('conflicts', {}):
+        if not write_cache('ticket_conflicts.json', {'conflicts': conflicts}):
+            raise OSError('Не удалось сохранить список повторяющихся номеров заявок')
+    tickets = [t for t in tickets if t.get('uid') not in conflicts]
     attach_iot(tickets)
     return tickets
 
@@ -1768,12 +1824,14 @@ def get_tickets_from_sheets(force=False):
         if now < _sheet_backoff_until:
             logger.info('Google ограничил чтение, берём прошлую копию')
             return _tickets_mem
-        tickets = _read_tickets_from_google()
+        duplicates = {}
+        tickets = _read_tickets_from_google(duplicates=duplicates)
         merge_local_tickets(previous, tickets)
         apply_pending_queue(tickets)
         strip_cleared_masters(tickets)
+        db.mirror_tickets(tickets)
+        tickets.extend(t for t in previous if t.get('uid') in duplicates)
         store_ticket_memory(tickets, fresh=True)
-        db.mirror_tickets(_tickets_mem)
         logger.info(f'База недоступна, таблица прочитана: {len(tickets)} заявок')
         return _tickets_mem
     except Exception as e:
@@ -1879,20 +1937,23 @@ def restore_statuses_from_sheet():
             if src.get('uid') and src.get('uid') not in known:
                 _tickets_mem.append(src)
         store_ticket_memory(_tickets_mem, fresh=True)
-    changed = db.write_statuses_now(_tickets_mem)
+    changed = db.write_statuses_now(fresh)
     publish_caches(_tickets_mem)
     _last_google_import = time.time()
     logger.info(f'Статусы возвращены из таблицы, записано {changed}, по статусам {counts}')
     return {'count': changed, 'from_sheet': counts}
 
-def reconcile_from_google():
+def reconcile_from_google(confirmed=None):
     """Кнопка руководителя: сайт и база становятся как Google Таблица.
     Свои несохранённые записи сначала отправляются в таблицу, они важнее."""
     try:
         flush_queue()
     except Exception as exc:
         logger.warning(f'Очередь перед сверкой не ушла: {exc}')
-    fresh = _read_tickets_from_google()
+    duplicates = {}
+    fresh = _read_tickets_from_google(strict=True, duplicates=duplicates)
+    if any(task.get('uid') not in duplicates for task in read_queue().get('tasks', [])):
+        raise RuntimeError('Сначала дождитесь отправки сохранённых изменений. Заявки не изменены.')
     fresh = [ticket for ticket in fresh if ticket.get('uid')]
     if not fresh:
         raise RuntimeError('Таблица не открылась или в ней нет заявок. Базу не менял.')
@@ -1901,12 +1962,16 @@ def reconcile_from_google():
         ticket['is_done'] = ticket.get('status') == 'done'
         ticket['is_active'] = is_active_status(ticket.get('status'))
         ticket['hours_since'] = ticket_hours(ticket)
-    closed = db.reconcile_from_sheet(fresh)
-    store_ticket_memory(fresh, fresh=True)
-    publish_caches(fresh)
+    missing = db.reconcile_from_sheet(fresh, confirmed or [], protected=duplicates)
+    if isinstance(missing, list):
+        return {'preview': missing}
+    closed = missing
+    visible = fresh + [t for t in _tickets_mem if t.get('uid') in duplicates]
+    store_ticket_memory(visible, fresh=True)
+    publish_caches(visible)
     open_count = len([ticket for ticket in fresh if ticket.get('status') != 'done'])
     logger.info(f'Сверка с таблицей: строк {len(fresh)}, открытых {open_count}, закрыто лишних {closed}')
-    return {'sheet': len(fresh), 'open': open_count, 'closed': closed}
+    return {'sheet': len(fresh), 'open': open_count, 'closed': closed, 'duplicates': len(duplicates)}
 
 
 def refresh_admin_cache():
@@ -1939,6 +2004,11 @@ def refresh_all_master_caches():
         logger.error(f"Ошибка обновления кэшей мастеров: {e}")
 
 def batch_update_masters(changes):
+    with data_file_lock('curator-ticket-edit'):
+        return save_master_assignments(changes)
+
+
+def save_master_assignments(changes):
     """Сразу в базу. В таблицу уходит очередью, страница больше не ждёт Google."""
     updated_count = 0
     update_route_tracking()
@@ -1994,40 +2064,13 @@ def batch_update_masters(changes):
     return updated_count
 
 def clear_masters(master_name=None):
-    update_route_tracking()
-    assignments = []
-    wanted = clean_name(master_name) if master_name else ''
-    tickets = list(_tickets_mem or get_tickets_from_sheets())
-    grouped = {}
-    cleared = 0
-    for ticket in tickets:
-        if not ticket.get('master') or not is_active_status(ticket.get('status')):
-            continue
-        if wanted and clean_name(ticket.get('master')) != wanted:
-            continue
-        row_idx = ticket.get('row_index')
-        source = ticket.get('source') or 'Заявки'
-        if not row_idx:
-            continue
-        column = 'N' if source == 'Импорт М4' else 'G'
-        grouped.setdefault(source, []).append({'range': f'{column}{row_idx}', 'values': [['']]})
-        ticket['master'] = ''
-        ticket['_local_ts'] = time.time()
-        remember_master_cleared(ticket.get('uid'))
-        db.mirror_ticket(ticket)
-        cleared += 1
-        if ticket.get('uid'):
-            assignments.append((ticket['uid'], '', {}))
-    if assignments:
-        update_route_tracking(assignments)
-    if grouped:
-        book = get_sheet_client()
-        for source, updates in grouped.items():
-            book.worksheet(source).batch_update(updates)
-            logger.info(f"✅ Снято {len(updates)} мастеров в '{source}'")
-    store_ticket_memory(tickets, fresh=False)
-    publish_caches(tickets)
-    return cleared
+    wanted = clean_name(master_name)
+    return batch_update_masters([
+        {'uid': ticket['uid'], 'source': ticket.get('source'), 'master': ''}
+        for ticket in (_tickets_mem or get_tickets_from_sheets())
+        if ticket.get('uid') and ticket.get('master') and is_active_status(ticket.get('status'))
+        and (not wanted or clean_name(ticket.get('master')) == wanted)
+    ])
 
 def clear_all_masters():
     try:
@@ -2049,13 +2092,12 @@ def update_status_in_google_sheets(uid, status, note=''):
     try:
         sheet_client = get_sheet_client()
         
-        found = find_uid_in_sheets(uid)
-        if not found:
+        found = live_ticket_rows({uid}).get(uid)
+        if found is None:
             logger.error(f"UID {uid} не найден в Google Sheets")
             return False
         
-        row_idx = found['row_index']
-        source = found['source']
+        source, row_idx = found
         
         if source in ('Заявки', 'Заявки бот'):
             worksheet = sheet_client.worksheet(source)
@@ -2120,27 +2162,28 @@ def read_queue():
     with data_file_lock('queue'):
         return _load_queue()
 
-def write_queue(queue_data):
-    with data_file_lock('queue'):
-        try:
-            _save_queue(queue_data)
-            return True
-        except:
-            return False
-
 def _load_queue():
-    try:
-        path = get_queue_path()
-        if os.path.exists(path):
-            with open(path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                if isinstance(data, dict) and isinstance(data.get('tasks'), list):
-                    return data
-    except:
-        pass
-    return {'tasks': [], 'last_sync': None}
+    data = read_json_if_present(get_queue_path(), {'tasks': [], 'last_sync': None})
+    if not isinstance(data, dict) or not isinstance(data.get('tasks'), list):
+        raise ValueError('Повреждён файл очереди. Сохранённые данные оставлены для восстановления.')
+    if data.get('journal_version') != 1 and data['tasks']:
+        for index, task in enumerate(data['tasks']):
+            if not (task.get('data') or {}).get('evacuation_delivery'):
+                key = task.get('qid') or 'legacy-' + secure_operation_key(json.dumps([index, task], sort_keys=True))
+                task['qid'] = key
+                operation_journal.register('queue', key, task)
+        _save_queue(data)
+    present = {task.get('qid') for task in data['tasks']}
+    for key, task, _ in operation_journal.pending('queue', due=False):
+        if key not in present:
+            data['tasks'].append(task)
+            if task.get('type') not in ('assign', 'status_update'):
+                data.setdefault('event_generation', {})[task['uid']] = task.get('operation_id') or key
+    return data
+
 
 def _save_queue(queue_data):
+    queue_data['journal_version'] = 1
     path = get_queue_path()
     temporary = path + '.tmp'
     with open(temporary, 'w', encoding='utf-8') as f:
@@ -2151,6 +2194,9 @@ def _save_queue(queue_data):
 
 
 def add_to_queue(task):
+    if has_request_context() and request.path.startswith('/master/') and request.headers.get('X-Operation-ID'):
+        task.setdefault('operation_id', secure_operation_key(json.dumps(
+            [task.get('uid'), task.get('type'), request.headers['X-Operation-ID']])))
     with data_file_lock('queue'):
         if task.get('uid') and not task.get('row_index'):
             found = find_uid_in_sheets(task.get('uid'))
@@ -2160,18 +2206,28 @@ def add_to_queue(task):
                     task['source'] = found.get('source')
         queue_data = _load_queue()
         uid = task.get('uid')
-        task['qid'] = f"{time.time():.6f}-{uid}"
+        if task.get('operation_id') and any(t.get('operation_id') == task['operation_id'] for t in queue_data['tasks']):
+            return
+        if task.get('operation_id'):
+            task['qid'] = 'op-' + secure_operation_key(json.dumps([uid, task.get('type'), task['operation_id']]))
+            if operation_journal.get('queue', task['qid'])[1] == 'done':
+                return
+        else:
+            task['qid'] = f"{time.time_ns()}-{uid}-{secrets.token_hex(4)}"
+        accepted = get_msk_now()
+        task.setdefault('data', {}).setdefault('accepted_at', accepted.strftime('%Y-%m-%d %H:%M:%S'))
+        task['data'].setdefault('accepted_at_iso', accepted.isoformat())
         if (task.get('data') or {}).get('evacuation_delivery'):
             task = db.evacuation_journal_save(task, create=True)
             if task is None:
                 return
             if any(row.get('qid') == task['qid'] for row in queue_data['tasks']):
                 return
-        queue_data['tasks'] = [
-            t for t in queue_data.get('tasks', [])
-            if t.get('uid') != uid or (t.get('data') or {}).get('evacuation_delivery')
-        ]
+        else:
+            operation_journal.register('queue', task['qid'], task)
         queue_data['tasks'].append(task)
+        if task.get('type') not in ('assign','status_update'):
+            queue_data.setdefault('event_generation', {})[uid] = task.get('operation_id') or task['qid']
         _save_queue(queue_data)
     db.mirror_event(task)
     logger.info(f"✅ Задача добавлена в очередь: {uid}")
@@ -2179,17 +2235,16 @@ def add_to_queue(task):
 
 def restore_evacuation_queue(queue_data):
     pending = {task['uid']: task for task in db.evacuation_journal_pending()}
-    ordinary = []
+    ordered = []
     for task in queue_data['tasks']:
         if not (task.get('data') or {}).get('evacuation_delivery'):
-            ordinary.append(task)
+            ordered.append(task)
             continue
         uid = task['uid']
-        if uid not in pending:
-            saved = db.evacuation_journal_save(task, create=True)
-            if saved:
-                pending[uid] = saved
-    queue_data['tasks'] = ordinary + list(pending.values())
+        saved = pending.pop(uid, None) or db.evacuation_journal_save(task, create=True)
+        if saved:
+            ordered.append(saved)
+    queue_data['tasks'] = ordered + list(pending.values())
 def remove_ticket_from_master_cache(master_name, uid):
     if not master_name or not uid:
         return
@@ -2260,7 +2315,29 @@ def mark_bike_missing(uid, actor_name):
     notify_dark_event((ticket or {}).get('darks', ''), f'⏹️ {ticket_label(ticket)} нет вело на дарксторе, заявка перенесена', uid, 'missing')
     return note
 
+def live_ticket_rows(uids):
+    supported = {'Заявки': 'K', 'Заявки бот': 'K', 'Импорт М4': 'B'}
+    live = {}
+    if not uids:
+        return live
+    ranges = [f"'{src}'!{col}:{col}" for src, col in supported.items()]
+    response = get_sheet_client().values_batch_get(ranges)['valueRanges']
+    if len(response) != len(ranges):
+        raise ValueError('Не все листы ответили при проверке номеров заявок')
+    for source, values in zip(supported, response):
+        for i, cells in enumerate(values.get('values', []), 1):
+            uid = _sheet_cell(cells, 0)
+            if uid not in uids:
+                continue
+            if i == 1 and (source != 'Заявки бот' or not re.fullmatch(r'[0-9]{6}-[0-9]+', uid)):
+                continue
+            live[uid] = None if uid in live else (source, i)
+    return live
+
+
 def apply_queue_to_sheets(tasks):
+    located = live_ticket_rows({task['uid'] for task in tasks if task.get('uid')})
+    live = {(where[0], uid): where[1] for uid, where in located.items() if where is not None}
     skipped = set()
     buckets = {'Заявки': [], 'Заявки бот': []}
     for task in tasks:
@@ -2273,15 +2350,10 @@ def apply_queue_to_sheets(tasks):
             continue
         updates = buckets[source]
         uid = task.get('uid')
-        row_idx = task.get('row_index') or get_ticket_row_by_uid(uid)
+        row_idx = live.get((source, uid))
         if not row_idx:
-            found = find_uid_in_sheets(uid)
-            if not found or found.get('source') != source:
-                if task.get('qid'):
-                    skipped.add(task.get('qid'))
-                logger.warning(f'Очередь не нашла строку заявки {uid}, повторю позже')
-                continue
-            row_idx = found['row_index']
+            skipped.add(task['qid'])
+            continue
         data = task.get('data') or {}
         task_type = task.get('type')
         if task_type == 'assign':
@@ -2326,15 +2398,10 @@ def apply_queue_to_sheets(tasks):
         if task.get('source') != 'Импорт М4':
             continue
         uid = task.get('uid')
-        row_idx = task.get('row_index') or get_ticket_row_by_uid(uid)
+        row_idx = live.get(('Импорт М4', uid))
         if not row_idx:
-            found = find_uid_in_sheets(uid)
-            if not found or found.get('source') != 'Импорт М4':
-                if task.get('qid'):
-                    skipped.add(task.get('qid'))
-                logger.warning(f'Очередь не нашла строку импорта {uid}, повторю позже')
-                continue
-            row_idx = found['row_index']
+            skipped.add(task['qid'])
+            continue
         data = task.get('data') or {}
         task_type = task.get('type')
         status_map_import = {
@@ -2390,6 +2457,10 @@ def apply_queue_to_sheets(tasks):
         logger.info('Очередь записана в Google: %s диапазонов', len(ranges))
     return skipped
 
+def task_acceptance_time(task):
+    return (task.get('data') or {}).get('accepted_at') or swap_accepted_at(task).strftime('%Y-%m-%d %H:%M:%S')
+
+
 def append_master_history(master, action, data):
     if not master:
         return
@@ -2404,7 +2475,7 @@ def append_master_history(master, action, data):
         'taken_no_replace': 'Забрали без замены',
         'redo': 'Не сделан',
     }
-    raw = read_cache(f"history_{master}.json")
+    raw = read_json_if_present(get_cache_path(f"history_{master}.json"), {})
     if isinstance(raw, dict):
         items = raw.get('items') or raw.get('history') or []
     elif isinstance(raw, list):
@@ -2412,6 +2483,8 @@ def append_master_history(master, action, data):
     else:
         items = []
     data = data or {}
+    event_id = data.get('report_key')
+    already_saved = event_id and any(item.get('event_id') == event_id for item in items)
     detail = data.get('detail') or data.get('parts') or data.get('reason') or ''
     if detail == 'Отказ от эвакуации':
         labels['done'] = 'Отказ от эвакуации'
@@ -2419,11 +2492,16 @@ def append_master_history(master, action, data):
     ticket = find_cached_ticket(data.get('uid')) if data.get('uid') else None
     if ticket:
         try:
-            hours = round(float(ticket_hours(ticket)), 1)
+            start = report_time(ticket.get('created'))
+            end = report_time(data.get('accepted_at'))
+            if start and end and end >= start:
+                hours = round((end-start).total_seconds()/3600, 1)
         except Exception:
             hours = None
     items.append({
-        'timestamp': get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
+        'event_id': event_id,
+        'timestamp': data.get('accepted_at') or get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
+        'uid': data.get('uid'),
         'hours': hours,
         'action': {
             'action': action,
@@ -2434,8 +2512,10 @@ def append_master_history(master, action, data):
             'gos': data.get('gos') or ((data.get('old_data') or {}).get('gos') or ''),
         }
     })
-    write_cache(f"history_{master}.json", {'items': items[-300:]})
+    if not already_saved and not write_cache(f"history_{master}.json", {'items': items[-300:]}):
+        raise OSError('Не удалось сохранить историю мастера')
     remember_work({
+        'event_id': event_id,
         'timestamp': items[-1]['timestamp'],
         'master': master,
         'gos': items[-1]['action'].get('gos') or '',
@@ -2458,9 +2538,12 @@ def work_history_items():
     return items if isinstance(items, list) else []
 
 def remember_work(row):
-    items = work_history_items()
+    items = read_list_file(WORK_HISTORY_FILE, 'items')['items']
+    if row.get('event_id') and any(item.get('event_id') == row['event_id'] for item in items):
+        return
     items.append(row)
-    write_cache(WORK_HISTORY_FILE, {'items': items[-5000:]})
+    if not write_cache(WORK_HISTORY_FILE, {'items': items[-5000:]}):
+        raise OSError('Не удалось сохранить общую историю мастеров')
 
 def load_work_history():
     items = work_history_items()
@@ -2495,14 +2578,17 @@ SHIFT_STATUSES = {
 }
 
 def shift_report_items():
-    raw = read_cache(SHIFT_REPORTS_FILE) or {}
+    raw = read_json_if_present(get_cache_path(SHIFT_REPORTS_FILE), {'items': []})
     items = raw.get('items') if isinstance(raw, dict) else raw
-    return items if isinstance(items, list) else []
+    if not isinstance(items, list):
+        raise ValueError('Не удалось прочитать отчёты смен')
+    return items
 
 def save_shift_report_item(item):
     items = [row for row in shift_report_items() if not (row.get('master') == item.get('master') and row.get('date') == item.get('date'))]
     items.append(item)
-    write_cache(SHIFT_REPORTS_FILE, {'items': items[-1000:]})
+    if not write_cache(SHIFT_REPORTS_FILE, {'items': items[-1000:]}):
+        raise OSError('Не удалось сохранить отчёт смены')
 
 def shift_seen_map():
     raw = read_cache(SHIFT_SEEN_FILE) or {}
@@ -2547,13 +2633,14 @@ def history_stamp(item):
     except ValueError:
         return None
 
-def closed_on_day(master, day):
-    count = 0
-    for item in history_rows(master):
-        stamp = history_stamp(item)
-        if stamp and stamp.date().isoformat() == day:
-            count += 1
-    return count
+def shift_outcome_counts(master, day):
+    when = datetime.strptime(day, '%Y-%m-%d').date()
+    events, _ = field_stat_events(when, when, [master])
+    rows = [row for row in normalized_events(events) if row.get('uid') and row['at'].date() == when
+            and same_master(row['master'], master)]
+    return {key: len({row['uid'] for row in rows if row['kind'] in kinds})
+            for key, kinds in [('closed_count', TERMINAL), ('missing_count', {'missing'}), ('followup_count', {'followup'})]}
+
 
 def master_name_list():
     names = field_masters()
@@ -2591,7 +2678,7 @@ def stats_sheet_rows():
         if stamp and time.monotonic() - stamp < 300:
             return rows, 'current'
         try:
-            rows = get_sheet_client().worksheet('Отчет мастера').get('A:L')
+            rows = get_sheet_client().worksheet('Отчет мастера').get('A:N')
             _stats_report_cache = (time.monotonic(), rows)
             return rows, 'current'
         except Exception as exc:
@@ -2608,7 +2695,7 @@ def field_stat_events(start, end, names):
     events = []
     references = {}
 
-    def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created='', quantity=''):
+    def add(uid, master, at, priority, code='', status='', detail='', equipment='', plate='', darks='', created='', quantity='', event_id=''):
         if not at or not master or clean_name(master) in ('админ', 'бот', 'система'):
             return
         master = aliases.setdefault(stats_master_key(master), master)
@@ -2621,7 +2708,7 @@ def field_stat_events(start, end, names):
         opened = report_time(created)
         hours = (at - opened).total_seconds() / 3600 if opened else None
         units = str(quantity or ref.get('quantity') or detail or '').strip()
-        events.append({'uid': uid, 'master': master, 'at': at, 'kind': kind, 'priority': priority,
+        events.append({'uid': uid, 'master': master, 'at': at, 'kind': kind, 'priority': priority, 'event_id': event_id,
                        'quantity': int(units) if re.fullmatch(r'[1-9]\d{0,3}', units) else 1,
                        'plate': plate, 'darks': darks, 'hours': hours if hours is not None and hours >= 0 else None})
 
@@ -2632,7 +2719,7 @@ def field_stat_events(start, end, names):
         if uid:
             references[uid] = {'equipment': equipment, 'plate': plate, 'created': created, 'quantity': quantity}
         add(uid, master, report_time(stamp), 1, status=status, detail=f'{detail} {comment}',
-            equipment=equipment, plate=plate, darks=darks, created=created, quantity=quantity)
+            equipment=equipment, plate=plate, darks=darks, created=created, quantity=quantity, event_id=_sheet_cell(row,13))
 
     work = work_history_items()
     if not work and not rows[1:]:
@@ -2640,14 +2727,14 @@ def field_stat_events(start, end, names):
             for row in history_rows(name):
                 action = row.get('action') or {}
                 if isinstance(action, dict):
-                    add('', name, history_stamp(row), 2, code=action.get('action'), status=action.get('label'),
+                    add(row.get('uid') or '', name, history_stamp(row), 2, code=action.get('action'), status=action.get('label'),
                         detail=action.get('detail'), plate=action.get('gos'), darks=action.get('darks_number'))
     for row in work:
         if not row.get('uid') and rows[1:]:
             continue
         add(row.get('uid'), row.get('master'), history_stamp(row), 2, code=row.get('code'), status=row.get('label'),
             detail=row.get('detail'), plate=row.get('gos'), darks=row.get('darks'), equipment=row.get('equipment'),
-            created=row.get('created'))
+            created=row.get('created'), event_id=row.get('event_id'))
 
     try:
         for uid, code, name, darks, plate, detail, at, equipment, saved_plate, created in db.field_work_events(start, end):
@@ -2658,15 +2745,15 @@ def field_stat_events(start, end, names):
 
     for task in report_tasks_of(read_queue().get('tasks') or []):
         data = task.get('data') or {}
-        try:
-            at = datetime.fromtimestamp(float(task['qid'].split('-', 1)[0]), MSK).replace(tzinfo=None)
-        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        accepted = queued_at(task)
+        if accepted is None:
             continue
+        at = accepted.replace(tzinfo=None)
         ticket = find_cached_ticket(task.get('uid')) or {}
         add(task.get('uid'), data.get('master'), at, 4, code=task.get('type'),
             detail=data.get('parts') or data.get('detail') or data.get('reason'),
             plate=data.get('gos') or ticket.get('gos'), darks=data.get('darks_number') or ticket.get('darks'),
-            equipment=ticket.get('type'), created=ticket.get('created'))
+            equipment=ticket.get('type'), created=ticket.get('created'), event_id=report_task_key(task))
     return events, archive
 
 
@@ -2710,7 +2797,7 @@ def append_shift_sheet(item):
     title = 'Ежедневный отчет'
     try:
         sheet = book.worksheet(title)
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         sheet = book.add_worksheet(title, rows=2000, cols=10)
         sheet.update(
             values=[['Дата', 'Мастер', 'Начало', 'Конец', 'Пробег', 'Доп. расходы', 'Статус', 'Комментарий', 'Закрыто заявок', 'Записано']],
@@ -2738,12 +2825,7 @@ def append_shift_sheet(item):
         other = masters[index] if index < len(masters) else ''
         if str(value).strip() == date_ru and str(other).strip() == master_name:
             return
-    start = len(column) + 1
-    for index, value in enumerate(column, start=1):
-        if index > 1 and not str(value).strip():
-            start = index
-            break
-    sheet.update(values=row, range_name=f'A{start}:J{start}', value_input_option='USER_ENTERED')
+    sheet.append_rows(row, table_range='A:J', value_input_option='USER_ENTERED', insert_data_option='INSERT_ROWS')
 
 DEBRIEF_BOOK_ID = '1vjaKs_0hE5A2N2fqaYJ2fbh89ASTsyXPioQSd8hOmKY'
 
@@ -2909,77 +2991,91 @@ def parts_now():
         logger.warning(f'Список запчастей не прочитался, оставлен прошлый: {exc}')
     return PARTS
 
-def load_zelenograd():
-    data = _read_json(ZEL_FILE, {})
-    if not isinstance(data, dict):
-        data = {}
-    if data.get('_loaded'):
-        return data
-    try:
-        ws = get_sheet_client().worksheet('Склад Зеленоград')
-        for row in ws.get_all_values()[1:]:
-            title = str(row[0] if row else '').strip()
-            if not title:
-                continue
-            try:
-                data[title] = int(float(str(row[1] if len(row) > 1 else '0').replace(' ', '').replace(',', '.')))
-            except Exception:
-                data[title] = 0
-    except Exception as exc:
-        if is_quota_error(exc):
-            logger.warning(f'Склад Зеленоград не прочитался: {exc}')
-            return data
-        logger.warning(f'Склад Зеленоград ещё пуст: {exc}')
-    data['_loaded'] = 1
-    _write_json(ZEL_FILE, data)
-    return data
+def initial_zelenograd():
+    old = read_json_if_present(ZEL_FILE, {})
+    if old.get('_loaded'):
+        return old
+    sheet = get_sheet_client().worksheet('Склад Зеленоград')
+    rows = sheet.get_all_values()
+    if not rows or len(rows[0]) < 2:
+        raise ValueError('Не удалось прочитать остатки Зеленограда')
+    stock = {'_loaded': 1}
+    for row in rows[1:]:
+        if row and row[0].strip():
+            stock[row[0].strip()] = int(float(_sheet_cell(row, 1).replace(' ', '').replace(',', '.') or 0))
+    return stock
 
-def save_zelenograd(data):
-    _write_json(ZEL_FILE, data)
+
+def warehouse_in(data):
+    if '_zelenograd' not in data:
+        data['_zelenograd'] = initial_zelenograd()
+    return data['_zelenograd']
+
+
+def load_zelenograd():
+    with data_file_lock('trunks'), _trunk_lock:
+        data = load_trunks()
+        if '_zelenograd' not in data:
+            warehouse_in(data)
+            save_trunks(data)
+        return data['_zelenograd']
+
+
+def change_zelenograd(name, delta, absolute=False):
+    parts_now()
+    if name not in PARTS_SET:
+        return False, 0
+    with data_file_lock('trunks'), _trunk_lock:
+        data = load_trunks()
+        stock = warehouse_in(data)
+        old = int(stock.get(name) or 0)
+        qty = int(delta) if absolute else old + int(delta)
+        if qty < 0:
+            return False, old
+        stock[name] = qty
+        data.setdefault('_zel_dirty', {})[name] = qty
+        save_trunks(data)
+        return True, qty
+
 
 def set_zelenograd_qty(name, qty):
-    parts_now()
-    if name not in PARTS_SET:
-        return False, 0
-    qty = max(0, int(qty))
-    with _trunk_lock:
-        data = load_zelenograd()
-        data[name] = qty
-        data['_loaded'] = 1
-        save_zelenograd(data)
-    return True, qty
+    return change_zelenograd(name, max(0, int(qty)), absolute=True)
 
-def change_zelenograd(name, delta):
-    parts_now()
-    if name not in PARTS_SET:
-        return False, 0
-    with _trunk_lock:
-        data = load_zelenograd()
-        current = int(data.get(name) or 0)
-        new_qty = current + int(delta)
-        if new_qty < 0:
-            return False, current
-        data[name] = new_qty
-        data['_loaded'] = 1
-        save_zelenograd(data)
-    return True, new_qty
 
 def write_zelenograd_sheet():
-    parts_now()
-    book = get_sheet_client()
+    with data_file_lock('zelenograd-export'):
+        dirty = load_trunks().get('_zel_dirty', {})
+        if not dirty:
+            return
+        ws = get_sheet_client().worksheet('Склад Зеленоград')
+        titles = ws.col_values(1)
+        updates, new = [], []
+        for name, qty in dirty.items():
+            if titles.count(name) > 1:
+                raise ValueError(f'На складе несколько строк «{name}»')
+            if name in titles:
+                updates.append({'range': f'B{titles.index(name)+1}', 'values': [[qty]]})
+            else:
+                new.append([name, qty, PARTS_PRICE.get(name, 0)])
+        if updates:
+            ws.batch_update(updates, value_input_option='RAW')
+        if new:
+            ws.append_rows(new, table_range='A:C', value_input_option='RAW')
+        with data_file_lock('trunks'), _trunk_lock:
+            data = load_trunks()
+            for name, qty in dirty.items():
+                if data.get('_zel_dirty', {}).get(name) == qty:
+                    data['_zel_dirty'].pop(name)
+            save_trunks(data)
+
+
+def read_json_if_present(path, fallback):
     try:
-        ws = book.worksheet('Склад Зеленоград')
-    except Exception:
-        ws = book.add_worksheet('Склад Зеленоград', 300, 3)
-        ws.update('A1:C1', [['Запчасть', 'Количество', 'Цена']], value_input_option='RAW')
-    stock = load_zelenograd()
-    rows = [['Запчасть', 'Количество', 'Цена']]
-    for name, price in PARTS:
-        qty = int(stock.get(name) or 0)
-        if qty > 0:
-            rows.append([name, qty, price])
-    ws.batch_clear(['A:C'])
-    ws.update('A1', rows, value_input_option='RAW')
+        with open(path, encoding='utf-8') as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return fallback
+
 
 def _read_json(path, fallback):
     try:
@@ -2994,10 +3090,14 @@ def _read_json(path, fallback):
 def _write_json(path, data):
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
 
 def load_trunks():
-    data = _read_json(TRUNK_FILE, {})
-    return data if isinstance(data, dict) else {}
+    data = read_json_if_present(TRUNK_FILE, {})
+    if not isinstance(data, dict):
+        raise ValueError('Не удалось прочитать данные багажников')
+    return data
 
 def save_trunks(data):
     temporary = TRUNK_FILE + '.tmp'
@@ -3041,9 +3141,11 @@ def save_parts_queue(data):
     os.replace(temporary, PARTS_QUEUE_FILE)
 
 
-def queue_part_move(master, action, name, qty, uid='', gos='', darks=''):
+def queue_part_move(master, action, name, qty, uid='', gos='', darks='', move_id=None):
+    move_id = move_id or secrets.token_hex(16)
     price = PARTS_PRICE.get(name, 0)
     move = {
+        'move_id': move_id,
         'time': get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
         'master': master,
         'action': action,
@@ -3056,7 +3158,10 @@ def queue_part_move(master, action, name, qty, uid='', gos='', darks=''):
         'darks': str(darks or ''),
     }
     with data_file_lock('parts-queue'), _trunk_lock:
-        data = _read_json(PARTS_QUEUE_FILE, {'moves': []})
+        data = read_json_if_present(PARTS_QUEUE_FILE, {'moves': []})
+        if move_id in data.get('recorded', {}):
+            return
+        data.setdefault('recorded', {})[move_id] = 1
         if not isinstance(data, dict):
             data = {'moves': []}
         data.setdefault('moves', []).append(move)
@@ -3071,22 +3176,42 @@ def parts_log():
     return log if isinstance(log, list) else []
 
 def flush_parts_queue():
+    with data_file_lock('parts-export', blocking=False) as acquired:
+        if not acquired:
+            return 0
+        drain_trunk_moves()
+        return export_parts_queue()
+
+
+def export_parts_queue():
     with data_file_lock('parts-queue'), _trunk_lock:
-        data = _read_json(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
+        data = read_json_if_present(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
+        if any(not m.get('move_id') for m in data.get('moves', [])):
+            for m in data['moves']:
+                m.setdefault('move_id', secrets.token_hex(16))
+            save_parts_queue(data)
         moves = list(data.get('moves') or []) if isinstance(data, dict) else []
     if not moves:
         return 0
     sheet = get_sheet_client()
     try:
         ws = sheet.worksheet('Движение запчастей 2')
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         ws = sheet.add_worksheet('Движение запчастей 2', 2000, 10)
         ws.update('A1:J1', [['Дата', 'Мастер', 'Действие', 'Запчасть', 'Количество', 'Цена', 'Сумма', 'Заявка', 'Госномер', 'Даркстор']], value_input_option='RAW')
     values = [[m['time'], m['master'], m['action'], m['name'], m['qty'], m.get('price', 0), m.get('sum', 0), m.get('uid', ''), m.get('gos', ''), m.get('darks', '')] for m in moves]
-    ws.append_rows(values, value_input_option='RAW')
+    if ws.col_count < 11:
+        ws.add_cols(11 - ws.col_count)
+    recorded = set(ws.col_values(11))
+    missing = [row + [m['move_id']] for m, row in zip(moves, values) if m['move_id'] not in recorded]
+    if missing:
+        ws.append_rows(missing, value_input_option='RAW', table_range='A:K')
+    recorded = ws.col_values(11)
+    if any(recorded.count(m['move_id']) != 1 for m in moves):
+        raise ValueError('Не все движения запчастей подтверждены в таблице')
     write_trunk_sheet(sheet)
     with data_file_lock('parts-queue'), _trunk_lock:
-        data = _read_json(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
+        data = read_json_if_present(PARTS_QUEUE_FILE, {'moves': [], 'log': []})
         left = data.get('moves') or []
         data['moves'] = left[len(moves):] if len(left) >= len(moves) else []
         save_parts_queue(data)
@@ -3111,34 +3236,58 @@ def write_trunk_sheet(sheet):
     ws.clear()
     ws.update('A1', rows, value_input_option='RAW')
 
-def spend_parts(master, items, uid='', gos='', darks=''):
-    parts_now()
-    clean = []
-    for item in items:
-        name = (item.get('name') or '').strip()
-        name = FIELD_PART_STOCK_NAMES.get(name, name)
-        qty = int(item.get('qty') or 0)
-        if qty <= 0 or name not in PARTS_SET:
-            continue
-        clean.append((name, qty))
-    if not clean:
-        return True, ''
+def drain_trunk_moves():
     with data_file_lock('trunks'), _trunk_lock:
         data = load_trunks()
-        bag = dict(data.get(master) or {})
-        for name, qty in clean:
-            have = int(bag.get(name) or 0)
-            bag[name] = have - qty
-        data[master] = bag
+        pending = data.get('_pending_moves', {})
+        if not pending:
+            return
+        snapshot = dict(pending)
+    for key, args in snapshot.items():
+        queue_part_move(*args, move_id=key)
+    with data_file_lock('trunks'), _trunk_lock:
+        data = load_trunks()
+        for key in snapshot:
+            data.get('_pending_moves', {}).pop(key, None)
         save_trunks(data)
-    lines = []
-    for name, qty in clean:
-        queue_part_move(master, 'Поставил', name, qty, uid, gos, darks)
-        left = int((load_trunks().get(master) or {}).get(name) or 0)
-        if left < 0:
-            notify_trunk_minus(master, name, left)
-        lines.append(f'{name} x{qty}')
-    return True, ', '.join(lines)
+
+
+def record_stock_move(data, key, master, action, name, qty, uid='', gos='', darks=''):
+    data.setdefault('_pending_moves', {})[key] = [master, action, name, qty, uid, gos, darks]
+
+
+def spend_parts(master, items, uid='', gos='', darks='', operation_id=''):
+    parts_now()
+    clean = {}
+    for item in items:
+        name = FIELD_PART_STOCK_NAMES.get(item.get('name'), item.get('name'))
+        qty = int(item.get('qty') or 0)
+        if qty <= 0 or name not in PARTS_SET:
+            return False, 'Проверьте запчасти и количество'
+        clean[name] = clean.get(name, 0) + qty
+    if not clean:
+        return True, ''
+    token = operation_id or uid
+    with data_file_lock('trunks'), _trunk_lock:
+        data = load_trunks()
+        receipts = data.setdefault('_repairs', {})
+        if token in receipts and receipts[token] != clean:
+            return False, 'Ранее для этого ремонта сохранены другие запчасти'
+        if token not in receipts:
+            bag = data.setdefault(master, {})
+            for name, qty in clean.items():
+                bag[name] = int(bag.get(name) or 0) - qty
+                record_stock_move(data, f'repair:{token}:{name}', master, 'Поставил', name, qty, uid, gos, darks)
+            receipts[token] = clean
+            save_trunks(data)
+            negative = [(name,bag[name]) for name in clean if bag[name] < 0]
+        else:
+            negative = []
+    drain_trunk_moves()
+    for name, qty in negative:
+        notify_trunk_minus(master, name, qty)
+    return True, ', '.join(f'{name} x{qty}' for name, qty in clean.items())
+
 
 def duplicate_marks():
     raw = read_cache('duplicates.json') or {}
@@ -3201,6 +3350,8 @@ def report_label(task):
     return REPORT_STATUS.get((task or {}).get('type'), '✅ Выполнено')
 
 def report_task_key(task):
+    if task.get('data', {}).get('accepted_at'):
+        return 'event:' + str(task.get('operation_id') or task['qid'])
     return str((task or {}).get('uid') or '').strip() + '|' + report_label(task)
 
 def load_report_ledger():
@@ -3223,6 +3374,8 @@ def sheet_report_keys():
         status = row[7].strip() if len(row) > 7 else ''
         if uid:
             keys.add(uid + '|' + status)
+            if len(row) > 13 and str(row[13]).startswith('event:'):
+                keys.add(str(row[13]))
     return keys
 
 def set_queue_note(error):
@@ -3240,7 +3393,7 @@ def report_tasks_of(tasks):
     rows = []
     for task in tasks or []:
         data = task.get('data') or {}
-        if data.get('skip_report') or task.get('type') == 'status_update':
+        if data.get('skip_report') or task.get('type') in ('assign', 'status_update'):
             continue
         rows.append(task)
     return rows
@@ -3336,13 +3489,20 @@ def flush_queue_locked():
                 write_to_report(fresh)
                 for task in fresh:
                     ledger.add(report_task_key(task))
-                    data = dict(task.get('data') or {})
-                    data['uid'] = task.get('uid')
+            for task in report_tasks:
+                data = dict(task.get('data') or {})
+                if data.get('accepted_at') or task in fresh:
+                    data.update(uid=task['uid'], accepted_at=task_acceptance_time(task), report_key=report_task_key(task))
                     append_master_history(data.get('master'), task.get('type'), data)
             if report_tasks or fresh:
                 save_report_ledger(ledger)
             delivered_evacuations = [task for task in taken if task['qid'] not in skipped
                                      and (task.get('data') or {}).get('evacuation_delivery')]
+            for task in delivered_evacuations:
+                if task['type'] == 'evacuation_and_replace':
+                    data = task['data']
+                    label = data.get('old_data', {}).get('gos') or task['uid']
+                    notify_dark_event(data['darks_number'], f'✅ {label} заменен и готов к эксплуатации', task['uid'], 'replaced')
             db.evacuation_journal_complete([task['uid'] for task in delivered_evacuations])
             with data_file_lock('queue'):
                 queue_data = _load_queue()
@@ -3353,13 +3513,13 @@ def flush_queue_locked():
                 queue_data.pop('retry_at', None)
                 queue_data.pop('quota_attempts', None)
                 _save_queue(queue_data)
+                operation_journal.complete_many('queue', taken_ids - skipped)
             for task in delivered_evacuations:
                 data = task['data']
                 if task.get('type') == 'evacuation_and_replace':
-                    threading.Thread(target=notify_evacuation_accepted,
-                                     args=(data['darks_number'], data.get('old_data', {}).get('gos') or task['uid'],
-                                           task['uid'], data['master']), daemon=True).start()
-            logger.info(f"✅ Очередь записана и очищена: {len(taken)}, новых строк отчёта: {len(fresh)}")
+                    threading.Thread(target=maybe_ask_rating, args=(data['darks_number'], data['master']), daemon=True).start()
+            logger.info('Очередь: подтверждено %s, осталось на сверку %s, новых строк отчёта %s',
+                        len(taken_ids - skipped), len(skipped), len(fresh))
             return len(fresh)
         except Exception as exc:
             try:
@@ -3375,33 +3535,35 @@ def flush_queue_locked():
         flush_lock.release()
 
 
-def clear_queue():
-    write_queue({'tasks': [], 'last_sync': get_msk_now().strftime('%Y-%m-%d %H:%M:%S')})
-
 # ============================================================
 # ЗАПИСЬ В "ОТЧЕТ МАСТЕРА"
 # ============================================================
 def write_to_report(tasks):
     try:
         sheet_client = get_sheet_client()
-        now = get_msk_now().strftime('%Y-%m-%d %H:%M:%S')
-        
         try:
             report_sheet = sheet_client.worksheet("Отчет мастера")
-        except:
+        except gspread.exceptions.WorksheetNotFound:
             report_sheet = sheet_client.add_worksheet("Отчет мастера", 100, 20)
-            headers = ['Дата выполнения', 'Мастер', 'ID заявки', 'Госномер', 'Описание', 
-                      'Тип техники', 'Количество', 'Статус', 'Запчасти', 'Комментарий', 
-                      'Номер даркстора', 'Время создания заявки', 'Статус обработки']
-            for i, h in enumerate(headers, start=1):
-                report_sheet.update_cell(1, i, h)
-        
+        if not report_sheet.row_values(1):
+            headers = ['Дата выполнения', 'Мастер', 'ID заявки', 'Госномер', 'Описание',
+                       'Тип техники', 'Количество', 'Статус', 'Запчасти', 'Комментарий',
+                       'Номер даркстора', 'Время создания заявки', 'Статус обработки', 'ID результата']
+            if report_sheet.col_count < len(headers):
+                report_sheet.add_cols(len(headers) - report_sheet.col_count)
+            report_sheet.update(values=[headers], range_name='A1:N1')
         current_rows = report_sheet.get_all_values()
-        start_row = len(current_rows) + 1
-        
-        updates_report = []
-        
-        for idx, task in enumerate(tasks):
+        if current_rows and len(current_rows[0]) > 13 and current_rows[0][13] not in ('','ID результата'):
+            raise ValueError('В «Отчет мастера» столбец N занят. Нужна сверка.')
+        if report_sheet.col_count < 14:
+            report_sheet.add_cols(14 - report_sheet.col_count)
+        if current_rows and (len(current_rows[0]) <= 13 or not current_rows[0][13]):
+            if any(len(row) > 13 and row[13] for row in current_rows[1:]):
+                raise ValueError('В столбце N есть данные. Нужна сверка.')
+            report_sheet.update_cell(1,14,'ID результата')
+        rows = []
+        for task in tasks:
+            now = task_acceptance_time(task)
             uid = task.get('uid')
             task_type = task.get('type')
             data = task.get('data', {})
@@ -3436,26 +3598,17 @@ def write_to_report(tasks):
             else:
                 quantity = '-'
             
-            row_idx = start_row + idx
-            
-            updates_report.append({'range': f'A{row_idx}', 'values': [[now]]})
-            updates_report.append({'range': f'B{row_idx}', 'values': [[master]]})
-            updates_report.append({'range': f'C{row_idx}', 'values': [[uid]]})
-            updates_report.append({'range': f'D{row_idx}', 'values': [[ticket.get('gos', '')]]})
-            updates_report.append({'range': f'E{row_idx}', 'values': [[ticket.get('desc', '')]]})
-            updates_report.append({'range': f'F{row_idx}', 'values': [[ticket.get('type', '')]]})
-            updates_report.append({'range': f'G{row_idx}', 'values': [[quantity]]})
-            updates_report.append({'range': f'H{row_idx}', 'values': [[status]]})
-            updates_report.append({'range': f'I{row_idx}', 'values': [[parts or extra or '-']]})
-            updates_report.append({'range': f'J{row_idx}', 'values': [[reason or '-']]})
-            updates_report.append({'range': f'K{row_idx}', 'values': [[darks_number or ticket.get('darks', '')]]})
-            updates_report.append({'range': f'L{row_idx}', 'values': [[ticket.get('created', '')]]})
-            updates_report.append({'range': f'M{row_idx}', 'values': [['Новый']]})
-        
-        if updates_report:
-            report_sheet.batch_update(updates_report)
-            logger.info(f"✅ Записано {len(updates_report)//13} записей в Отчет мастера")
-        
+            rows.append([now, master, uid, ticket.get('gos', ''), ticket.get('desc', ''), ticket.get('type', ''),
+                         quantity, status, parts or extra or '-', reason or '-', darks_number or ticket.get('darks', ''),
+                         ticket.get('created', ''), 'Новый', report_task_key(task)])
+
+        if rows:
+            report_sheet.append_rows(rows, table_range='A:N', value_input_option='RAW', insert_data_option='INSERT_ROWS')
+            saved = report_sheet.col_values(14)
+            if any(saved.count(row[-1]) != 1 for row in rows):
+                raise ValueError('Не все строки отчёта мастера подтверждены')
+            logger.info('Записано строк в отчёт мастера: %s', len(rows))
+
     except Exception as e:
         logger.error(f"❌ Ошибка записи в Отчет мастера: {e}")
         raise
@@ -3463,16 +3616,25 @@ def write_to_report(tasks):
 # ============================================================
 # ФОНОВЫЙ ПРОЦЕСС ОБРАБОТКИ ОЧЕРЕДИ
 # ============================================================
+def retry_pending_deliveries():
+    for retry in (retry_purchase_sync, retry_pending_shifts, retry_notifications, retry_iot_operations,
+                  retry_transit_results, retry_document_logs, retry_admin_tickets, write_zelenograd_sheet):
+        try:
+            retry()
+        except Exception as exc:
+            logger.warning('Повтор %s отложен: %s', retry.__name__, exc)
+
+
 def process_queue_background():
     while True:
         try:
             time.sleep(10)
-            drop_retired_masters()
-            update_route_tracking()
             try:
                 flush_queue()
             finally:
-                retry_purchase_sync()
+                retry_pending_deliveries()
+            drop_retired_masters()
+            update_route_tracking()
             if time.time() - _app_started_at < 30:
                 continue
             if time.time() - _last_google_import >= 180:
@@ -3800,23 +3962,25 @@ def api_curator_ticket_edit():
             sheet = get_sheet_client().worksheet('Заявки бот')
             cached = find_cached_ticket(uid) or {}
             entries = sheet.get('A:K')
-            matches = [(index, row) for index, row in enumerate(entries[1:], 2) if _sheet_cell(row, 10) == uid]
+            offset = ticket_header_rows(entries, 'Заявки бот', 10)
+            matches = [(index, row) for index, row in enumerate(entries[offset:], offset + 1) if _sheet_cell(row, 10) == uid]
             if len(matches) != 1:
                 return jsonify({'state': 'missing'})
             number, row = matches[0]
             author = _sheet_cell(row, 4).lstrip('@').casefold()
             if _sheet_cell(row, 0) != darks or author not in usernames or not _sheet_cell(row, 3):
                 return jsonify({'state': 'missing'})
+            if live_ticket_rows({uid}).get(uid) != ('Заявки бот', number):
+                return jsonify({'state': 'unavailable'}), 409
             description = _sheet_cell(row, 2)
             addition = str(data.get('addition') or '').strip()
             previous = data.get('previous')
             updated = '\n'.join(filter(None, (previous, addition))) if isinstance(previous, str) else ''
             if data['action'] == 'append' and updated == description and 3 <= len(addition) <= 500:
                 return jsonify({'state': 'saved', 'description': description})
-            if _sheet_cell(row, 6) or any(
-                task.get('uid') == uid and (task.get('data') or {}).get('master')
-                for task in read_queue().get('tasks', []) if task.get('type') in ('assign', 'status_update')
-            ) or cached.get('master'):
+            pending_master = pending_assignment(uid, read_queue().get('tasks', []))
+            assigned = (_sheet_cell(row, 6) or cached.get('master')) if pending_master is None else pending_master
+            if assigned:
                 return jsonify({'state': 'assigned'})
             if 'выполнено' in _sheet_cell(row, 7).lower() or cached.get('status') == 'done':
                 return jsonify({'state': 'closed'})
@@ -3946,8 +4110,11 @@ def api_curator_dispute():
         return jsonify({'success': False, 'error': 'Заявка не найдена'}), 404
     if darks and str(ticket.get('darks') or '') != darks:
         return jsonify({'success': False, 'error': 'Чужая точка'}), 403
-    moment = get_msk_now().strftime('%d.%m %H:%M')
     previous = (ticket.get('note') or '').strip()
+    if any(line.startswith(('Оспорено куратором ', 'Повторный спор ')) and line.partition(': ')[2] == text
+           for line in previous.splitlines()):
+        return jsonify(success=True, reopened=ticket.get('status') == 'pending')
+    moment = get_msk_now().strftime('%d.%m %H:%M')
     repeat = 'Оспорено куратором' in previous or 'Повторный спор' in previous
     replaced = event == 'replaced'
     label = ticket_label(ticket)
@@ -3963,7 +4130,8 @@ def api_curator_dispute():
             'processed': '⏹️ Обработано',
             'evacuation': '🔧 Эвакуация',
             'todo': '🔵 Доделать',
-        }.get(ticket.get('status'), '✅ Выполнено')
+            'pending': '🟡 В работе',
+        }.get(ticket.get('status'), ticket.get('status') or '🟡 В работе')
         update_ticket_in_admin_cache(uid, ticket.get('status') or 'done', note)
         add_to_queue({
             'uid': uid,
@@ -4096,13 +4264,52 @@ def publish_new_ticket(ticket):
 
 def append_admin_ticket_row(row):
     worksheet = get_sheet_client().worksheet('Заявки бот')
-    first = worksheet.acell('A1').value or ''
+    first = worksheet.acell('A1', value_render_option='FORMULA').value or ''
     if str(first).lstrip().startswith('='):
         raise RuntimeError('Лист Заявки бот начинается с формулы')
-    start = len(worksheet.col_values(1)) + 1
     padded = (list(row) + [''] * 15)[:15]
-    worksheet.batch_update([{'range': f'A{start}:O{start}', 'values': [padded]}], value_input_option='RAW')
-    return start
+    existing = worksheet.col_values(11)
+    if not padded[10] or existing.count(padded[10]) > 1:
+        raise ValueError('Номер новой заявки пуст или повторяется.')
+    already_saved = padded[10] in existing
+    if already_saved:
+        number = existing.index(padded[10]) + 1
+        previous = worksheet.row_values(number)
+        if any(_sheet_cell(previous, i) != str(padded[i]).strip() for i in (0, 1, 3, 4, 5, 10)):
+            raise ValueError('Номер занят другой заявкой. Создание остановлено.')
+    else:
+        worksheet.append_rows([padded], table_range='A:O', value_input_option='RAW', insert_data_option='INSERT_ROWS')
+        existing = worksheet.col_values(11)
+    if existing.count(padded[10]) != 1:
+        raise ValueError('Не удалось однозначно подтвердить запись заявки.')
+    return existing.index(padded[10]) + 1, already_saved
+
+
+def deliver_admin_ticket(key, entry):
+    try:
+        row_index, already_saved = append_admin_ticket_row(entry['row'])
+        if already_saved:
+            # An assignment or repair may have happened since the first delivery.
+            # Import will pick up the current values when this row is not yet cached.
+            ticket = find_cached_ticket(entry['uid'])
+        else:
+            ticket = dict(entry['ticket'], row_index=row_index)
+            attach_iot([ticket])
+            publish_new_ticket(ticket)
+            if ticket.get('master'):
+                refresh_master_caches_from_admin()
+        operation_journal.mark('admin-ticket', key, 'done')
+        return True, ticket
+    except Exception as exc:
+        operation_journal.mark('admin-ticket', key, 'pending', str(exc))
+        return False, None
+
+
+def retry_admin_tickets():
+    with data_file_lock('admin-ticket-create', blocking=False) as acquired:
+        if acquired:
+            for key, entry, _ in operation_journal.pending('admin-ticket'):
+                deliver_admin_ticket(key, entry)
 
 @app.route('/api/bike_search')
 @login_required
@@ -4353,11 +4560,6 @@ def api_admin_ticket():
     row[9] = note
     row[10] = uid
     row[11] = direction
-    try:
-        row_index = append_admin_ticket_row(row)
-    except Exception as exc:
-        logger.warning(f'Заявка админа в таблицу не записалась: {exc}')
-        return jsonify({'success': False, 'error': 'Не удалось записать в лист «Заявки бот». Заявка не создана.'})
     ticket = {
         'source': 'Заявки бот',
         'darks': darks,
@@ -4383,7 +4585,6 @@ def api_admin_ticket():
         'plan_qty': plan_qty,
         'evac_reason': '',
         'uid': uid,
-        'row_index': row_index,
         'address': info.get('address') or '',
         'direction': direction,
         'coords': info.get('coords') or '',
@@ -4393,14 +4594,20 @@ def api_admin_ticket():
         'parts': '',
         'iot': '',
     }
-    try:
-        attach_iot([ticket])
-    except Exception:
-        pass
-    publish_new_ticket(ticket)
-    if master_name:
-        refresh_master_caches_from_admin()
-    return jsonify({'success': True, 'ticket': ticket, 'warning': warning})
+    key = str(data.get('operation_id') or secrets.token_hex(16))
+    signature = secure_operation_key(json.dumps(data, sort_keys=True, ensure_ascii=False))
+    with data_file_lock('admin-ticket-create'):
+        entry, state = operation_journal.get('admin-ticket', key)
+        if entry is None:
+            entry = {'uid': uid, 'row': row, 'ticket': ticket, 'signature': signature, 'warning': warning,
+                     'text': f'ДС {darks} · {bike_type}'}
+            operation_journal.register('admin-ticket', key, entry)
+        elif entry['signature'] != signature:
+            return jsonify(success=False, error='С этим номером отправки уже сохранена другая задача.'), 409
+        if state == 'done':
+            return jsonify(success=True, uid=entry['uid'], ticket=find_cached_ticket(entry['uid']), warning=entry['warning'])
+        delivered, current = deliver_admin_ticket(key, entry)
+    return jsonify(success=True, queued=not delivered, uid=entry['uid'], ticket=current, warning=entry['warning'])
 
 DOC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates', 'docs')
 DOC_KINDS = {
@@ -4671,17 +4878,53 @@ def add_bike_table(table, bikes, with_state, akb_count, company):
         write_bike_row(table, values)
         number += 1
 
-def append_supply_log(rows):
+def append_identified_rows(sheet, rows, key, column):
+    if not rows:
+        return
+    if not key:
+        raise ValueError('Не указан номер операции')
+    if sheet.col_count < column:
+        sheet.add_cols(column - sheet.col_count)
+    if any(len(row) >= column for row in rows):
+        raise ValueError('Столбец идентификаторов пересекается с данными операции')
+    marker_col = gspread.utils.rowcol_to_a1(1, column)[:-1]
+    markers = sheet.col_values(column, value_render_option='FORMULA')
+    if any(markers) and markers[0] != 'ID операции':
+        raise ValueError(f'В листе «{sheet.title}» столбец {marker_col} занят. Нужна сверка.')
+    if not markers or not markers[0]:
+        sheet.update_cell(1, column, 'ID операции')
+    ids = [f'{key}:{i+1}' for i in range(len(rows))]
+    # Sheets skips JSON null values between the input columns and the operation ID.
+    pending = [list(row) + [None] * (column - len(row) - 1) + [ident]
+               for row, ident in zip(rows, ids) if ident not in markers]
+    if pending:
+        sheet.append_rows(pending, table_range=f'A:{marker_col}', value_input_option='RAW', insert_data_option='INSERT_ROWS')
+    saved = sheet.col_values(column)
+    if any(saved.count(ident) != 1 for ident in ids):
+        raise ValueError('Не все строки операции подтверждены')
+
+
+def append_supply_log(rows, operation_id):
     book = get_gspread_client().open_by_key(IOT_VEHICLES_SHEET_ID)
     sheet = book.worksheet('ПОСТАВКА/ВЫВОЗ вело')
-    column = sheet.col_values(1)
-    start = len(column) + 1
-    for index, value in enumerate(column, start=1):
-        if index > 1 and not str(value).strip():
-            start = index
-            break
-    finish = start + len(rows) - 1
-    sheet.update(f'A{start}:G{finish}', rows, value_input_option='USER_ENTERED')
+    append_identified_rows(sheet, rows, operation_id, 15)
+
+
+def deliver_document_log(key, payload):
+    try:
+        append_supply_log(payload['rows'], key)
+    except Exception as exc:
+        operation_journal.mark('document-log', key, 'pending', str(exc))
+        return False
+    operation_journal.mark('document-log', key, 'done')
+    return True
+
+
+def retry_document_logs():
+    with data_file_lock('document-log', blocking=False) as acquired:
+        if acquired:
+            for key, payload, _ in operation_journal.pending('document-log'):
+                deliver_document_log(key, payload)
 
 OPS_FILE = 'transit_ops.json'
 ACTS_DIR = '/data/acts'
@@ -4689,9 +4932,7 @@ GAI_SHEET_GID = 235148345
 _ops_lock = threading.Lock()
 
 def load_ops():
-    data = read_cache(OPS_FILE) or {}
-    items = data.get('items') if isinstance(data, dict) else None
-    return list(items or [])
+    return read_list_file(OPS_FILE, 'items')['items']
 
 def save_ops(items):
     items = list(items or [])
@@ -4714,48 +4955,28 @@ def ops_alert_count(items=None):
             count += 1
     return count
 
-def append_operation_summary(date, operation, company, darks, bikes, akb, link):
+def append_operation_summary(date, operation, company, darks, bikes, akb, link, operation_id):
     book = get_gspread_client().open_by_key(IOT_VEHICLES_SHEET_ID)
     try:
         sheet = book.worksheet('Итоги операций')
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         sheet = book.add_worksheet('Итоги операций', rows=2000, cols=8)
         sheet.update(values=[['Дата', 'Операция', 'Компания', 'Даркстор', 'Вело, шт', 'АКБ, шт', 'Документ']], range_name='A1:G1', value_input_option='RAW')
-    column = sheet.col_values(1)
-    start = len(column) + 1
-    for index, value in enumerate(column, start=1):
-        if index > 1 and not str(value).strip():
-            start = index
-            break
-    sheet.update(
-        values=[[date, operation, company, str(darks), bikes, akb, link or '']],
-        range_name=f'A{start}:G{start}',
-        value_input_option='USER_ENTERED',
-    )
+    append_identified_rows(sheet, [[date, operation, company, str(darks), bikes, akb, link or '']], operation_id, 8)
 
-def append_repair_operation(date, operation, company, darks, bikes, akb, link, comment=''):
+def append_repair_operation(date, operation, company, darks, bikes, akb, link, comment, operation_id):
     """Отдельный лист в «Система ремонта ВВ»: одна строка на всю задачу."""
     book = get_sheet_client()
     try:
         sheet = book.worksheet('Поставки и вывозы')
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         sheet = book.add_worksheet('Поставки и вывозы', rows=2000, cols=8)
         sheet.update(
             values=[['Дата', 'Операция', 'Компания', 'Даркстор', 'Вело, шт', 'АКБ, шт', 'Документ', 'Комментарий']],
             range_name='A1:H1',
             value_input_option='RAW',
         )
-    column = sheet.col_values(1)
-    start = len(column) + 1
-    for index, value in enumerate(column, start=1):
-        if index > 1 and not str(value).strip():
-            start = index
-            break
-    sheet.update(
-        values=[[date, operation, company, str(darks), bikes, akb, link or '', comment or '']],
-        range_name=f'A{start}:H{start}',
-        value_input_option='USER_ENTERED',
-    )
+    append_identified_rows(sheet, [[date, operation, company, str(darks), bikes, akb, link or '', comment or '']], operation_id, 9)
 
 def plate_iot_map():
     rows = load_bike_rows()
@@ -4974,8 +5195,12 @@ def upload_act(filename, payload):
     os.makedirs(ACTS_DIR, exist_ok=True)
     local_name = re.sub(r'[^0-9A-Za-zА-Яа-я._-]+', '_', filename)
     local_path = os.path.join(ACTS_DIR, local_name)
-    with open(local_path, 'wb') as handle:
+    temporary = local_path + '.' + secrets.token_hex(8) + '.tmp'
+    with open(temporary, 'wb') as handle:
         handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, local_path)
     return local_name, ''
 
 def _sheet_cell(row, index):
@@ -5105,7 +5330,7 @@ def lookup_catalog_bike(token):
 def finish_transit_ticket(ticket, master, note):
     uid = ticket.get('uid')
     add_to_queue({
-        'uid': uid,
+        'uid': uid, 'operation_id': 'transit-close:' + uid,
         'source': ticket.get('source') or source_of(uid),
         'row_index': ticket.get('row_index'),
         'type': 'done',
@@ -5163,40 +5388,97 @@ def master_supply_done(name, uid):
     if qty < 1 or qty > 200:
         return jsonify({'success': False, 'error': 'Укажите количество велосипедов'})
     akb = qty * 2
-    date = get_msk_now().strftime('%d.%m.%Y')
-    pending_google = []
-    try:
-        append_operation_summary(date, 'Поставка', ticket.get('company') or '', ticket.get('darks') or '', qty, akb, '')
-    except Exception as exc:
-        pending_google.append('Итоги операций')
-        logger.warning(f'Итог поставки не записался: {exc}')
-    try:
-        append_repair_operation(date, 'Поставка', ticket.get('company') or '', ticket.get('darks') or '', qty, akb, '', f'{qty} вело, {akb} акб')
-    except Exception as exc:
-        pending_google.append('Поставки и вывозы')
-        logger.warning(f'Поставка в «Система ремонта ВВ» не записалась: {exc}')
-    remember_operation({
-        'id': uid,
-        'date': date,
-        'operation': 'Поставка',
-        'master_result': body,
-        'master': name,
-        'pending_google': pending_google,
-        'company': ticket.get('company') or '',
-        'darks': str(ticket.get('darks') or ''),
-        'bikes': qty,
-        'akb': akb,
-        'doc': '',
-        'doc_url': '',
-        'remind': False,
-        'remind_done': False,
-        'text': '',
-    })
-    finish_transit_ticket(ticket, name, f'Поставка: {qty} вело, {akb} АКБ')
-    return jsonify({'success': True})
+    return accept_transit_result(name, ticket, body, 'Поставка', qty, akb)
+
+
+def accept_transit_result(master, ticket, body, operation, qty, akb, **details):
+    uid = ticket['uid']
+    data = {'uid': uid, 'ticket': ticket, 'master': master, 'body': body, 'operation': operation,
+            'qty': qty, 'akb': akb, 'date': get_msk_now().strftime('%d.%m.%Y'), **details}
+    if operation_journal.register('transit', uid, data) == 'conflict':
+        return jsonify(success=False, needs_review=True, error='Сохранён другой результат перевозки.'), 409
+    close_transit_result(data)
+    return jsonify(success=True, message='Перевозка сохранена на сервере')
+
+
+def close_transit_result(data):
+    uid, ticket = data['uid'], data['ticket']
+    if operation_journal.register('transit-close', uid, {}) != 'done':
+        note = f"{data['operation']}: {data['qty']} вело, {data['akb']} АКБ"
+        if 'old' in data:
+            note += f". Забрали {data['old']['gos']}. Отдали {data['new']['gos']}"
+            db.evacuation_journal_save({'uid': uid, 'qid': uid, 'data': {
+                'kind':'ГАИ', 'master':data['master'], 'darks_number':ticket.get('darks'), 'address':ticket.get('address'),
+                'date':data['date'], 'old_data':data['old'], 'new_data':data['new'], 'reason':'Замена ГАИ'}},
+                create=True, review_only=True)
+        finish_transit_ticket(ticket, data['master'], note)
+        operation_journal.mark('transit-close', uid, 'done')
+
+
+def retry_transit_results():
+    with data_file_lock('transit-result', blocking=False) as acquired:
+        if not acquired:
+            return
+        for uid, data, _ in operation_journal.pending('transit'):
+            try:
+                close_transit_result(data)
+                export_transit_result(uid, data)
+                operation_journal.mark('transit', uid, 'done')
+            except Exception as exc:
+                operation_journal.mark('transit', uid, 'pending', str(exc))
+
+
+def export_transit_result(uid, data):
+    ticket, operation = data['ticket'], data['operation']
+    date, qty, akb = data['date'], data['qty'], data['akb']
+    dark = str(ticket.get('darks') or '')
+    company = ticket.get('company') or ('' if operation == 'Поставка' else 'Vanta')
+    comment = f'{qty} вело, {akb} акб'
+    name, link, reminder = '', '', ''
+    lines = data.get('bikes', [])
+    if operation == 'Вывоз':
+        transit_export_step(uid, 'bikes', append_supply_log,
+                            [[date, operation, company, b['darks'], b['frame'], b['gos'], b['iot']] for b in lines], uid)
+        comment = ', '.join(b['gos'] for b in lines if b['gos'])
+    if operation == 'Замена ГАИ':
+        old, new = data['old'], data['new']
+        lines = {k:[{'frame': b['serial'], 'gos': b['gos'], 'iot': b['iot']}] for k,b in [('take',old),('give',new)]}
+        comment = f"Забрали {old['gos']}. Отдали {new['gos']}"
+        reminder = f"Госномер {old['gos']} надо переместить в ГАИ."
+    if operation != 'Поставка':
+        kind = 'vyvoz' if operation == 'Вывоз' else 'zamena'
+        filename = f'{dark}_{operation}_{date}_{secure_operation_key(uid)[:24]}.docx'
+        act, _ = operation_journal.get('transit-act', uid)
+        if act and os.path.isfile(os.path.join(ACTS_DIR, act['name'])):
+            name, link = act['name'], act['link']
+        else:
+            payload, _ = build_act_bytes(kind, company, date, dark, ticket.get('address') or '', lines, akb)
+            name, link = upload_act(filename, payload)
+            operation_journal.register('transit-act', uid, {'name': name, 'link': link})
+            operation_journal.mark('transit-act', uid, 'done')
+    transit_export_step(uid, 'summary', append_operation_summary, date, operation, company, dark, qty, akb, link, uid)
+    transit_export_step(uid, 'repair', append_repair_operation, date, operation, company, dark, qty, akb, link, comment, uid)
+    if not any(row.get('id') == uid and row.get('operation') == operation for row in load_ops()):
+        remember_operation({'id':uid, 'date':date, 'operation':operation, 'master_result':data['body'],
+                            'master':data['master'], 'company':company, 'darks':dark, 'bikes':qty,
+                            'akb':akb, 'doc':name, 'doc_url':link, 'remind':bool(reminder),
+                            'remind_done':False, 'text':reminder})
+
+
+def transit_export_step(uid, step, write, *args):
+    key = uid + ':' + step
+    if operation_journal.register('transit-step', key, {}) != 'done':
+        write(*args)
+        operation_journal.mark('transit-step', key, 'done')
 
 
 def transit_result_receipt(uid, ticket, operation, active_status, body, master):
+    stored, _ = operation_journal.get('transit', uid)
+    if stored:
+        if stored['body'] != body or stored['master'] != master or stored['operation'] != operation:
+            return jsonify(success=False, needs_review=True, error='Сохранён другой результат перевозки.'), 409
+        close_transit_result(stored)
+        return jsonify(success=True, message='Сервер уже принял результат')
     existing = next((item for item in reversed(load_ops())
                      if str(item.get('id')) == uid and item.get('operation') == operation), None)
     if existing is not None and 'master_result' in existing:
@@ -5256,65 +5538,20 @@ def master_pickup_done(name, uid):
         })
     if not clean:
         return jsonify({'success': False, 'error': 'Нет сверенных велосипедов'})
-    date = get_msk_now().strftime('%d.%m.%Y')
-    company = ticket.get('company') or 'Vanta'
-    log_rows = []
-    pending_google = []
-    for bike in clean:
-        log_rows.append([date, 'Вывоз', company, bike['darks'], bike['frame'], bike['gos'], bike['iot']])
-    try:
-        append_supply_log(log_rows)
-    except Exception as exc:
-        pending_google.append('ПОСТАВКА/ВЫВОЗ вело')
-        logger.warning(f'Вывоз в таблицу не записался: {exc}')
-    link = ''
-    local_name = ''
-    try:
-        payload, _operation = build_act_bytes('vyvoz', company, date, ticket.get('darks') or '', ticket.get('address') or '', clean, akb)
-        local_name, link = upload_act(f"{ticket.get('darks')}_ВЫВОЗ_{date.replace('.', '')}.docx", payload)
-    except Exception as exc:
-        logger.warning(f'Акт вывоза не собрался: {exc}')
-    try:
-        append_operation_summary(date, 'Вывоз', company, ticket.get('darks') or '', len(clean), akb, link)
-    except Exception as exc:
-        pending_google.append('Итоги операций')
-        logger.warning(f'Итог вывоза не записался: {exc}')
-    plates = ', '.join(bike['gos'] for bike in clean if bike.get('gos'))
-    try:
-        append_repair_operation(date, 'Вывоз', company, ticket.get('darks') or '', len(clean), akb, link, plates)
-    except Exception as exc:
-        pending_google.append('Поставки и вывозы')
-        logger.warning(f'Вывоз в «Система ремонта ВВ» не записался: {exc}')
-    remember_operation({
-        'id': uid,
-        'date': date,
-        'operation': 'Вывоз',
-        'master_result': body,
-        'master': name,
-        'pending_google': pending_google,
-        'company': company,
-        'darks': str(ticket.get('darks') or ''),
-        'bikes': len(clean),
-        'akb': akb,
-        'doc': local_name,
-        'doc_url': link,
-        'remind': False,
-        'remind_done': False,
-        'text': '',
-    })
-    finish_transit_ticket(ticket, name, f'Вывоз: {len(clean)} вело, {akb} АКБ')
-    return jsonify({'success': True, 'doc': bool(local_name)})
+    return accept_transit_result(name, ticket, body, 'Вывоз', len(clean), akb, bikes=clean)
 
 @app.route('/master/<name>/gai/<uid>', methods=['POST'])
 @login_required
+@transit_result_lock
 def master_gai_done(name, uid):
     if session.get('master_name') != name:
         return jsonify({'success': False, 'error': 'Доступ запрещён'})
     ticket = find_cached_ticket(uid) or {}
     apply_transit_meta(ticket)
-    if ticket.get('status') != 'gai':
-        return jsonify({'success': False, 'error': 'Это не замена ГАИ'})
-    body = request.json or {}
+    body = request.get_json(silent=True) or {}
+    receipt = transit_result_receipt(uid, ticket, 'Замена ГАИ', 'gai', body, name)
+    if receipt is not None:
+        return receipt
     new_data = {
         'serial': str(body.get('serial') or '').strip(),
         'gos': str(body.get('gos') or '').strip(),
@@ -5340,64 +5577,9 @@ def master_gai_done(name, uid):
                     break
         except Exception as exc:
             logger.warning(f'Старый велосипед ГАИ в базе не нашёлся: {exc}')
-    date = get_msk_now().strftime('%d.%m.%Y')
-    try:
-        db.evacuation_journal_save({
-            'uid': uid, 'qid': f'{time.time():.6f}-{uid}', 'data': {
-                'kind': 'ГАИ', 'master': name, 'darks_number': ticket.get('darks') or '',
-                'address': ticket.get('address') or '', 'date': date,
-                'old_data': old_data, 'new_data': new_data, 'reason': 'Замена ГАИ',
-            },
-        }, create=True, review_only=True)
-    except Exception as exc:
-        logger.warning('Замена ГАИ не сохранена: %s', type(exc).__name__)
-        return jsonify({'success': False, 'error': 'Сервер пока не сохранил замену. Повторите отправку.'}), 503
-    company = ticket.get('company') or 'Vanta'
-    with_akb = ticket.get('akb_mode') == 'с'
-    link = ''
-    local_name = ''
-    try:
-        payload, _operation = build_act_bytes(
-            'zamena',
-            company,
-            date,
-            ticket.get('darks') or '',
-            ticket.get('address') or '',
-            {'take': [{'frame': old_data['serial'], 'gos': taken, 'iot': old_data['iot']}], 'give': [{'frame': new_data['serial'], 'gos': new_data['gos'], 'iot': new_data['iot']}]},
-            1 if with_akb else 0,
-        )
-        local_name, link = upload_act(f"{ticket.get('darks')}_ЗАМЕНА_ГАИ_{date.replace('.', '')}.docx", payload)
-    except Exception as exc:
-        logger.warning(f'Акт замены ГАИ не собрался: {exc}')
-    akb_text = 'с АКБ' if with_akb else 'без АКБ'
-    remind = f'Предоставили замену {akb_text}. Госномер {taken} надо переместить в ГАИ.'
-    try:
-        append_operation_summary(date, 'Замена ГАИ', company, ticket.get('darks') or '', 1, 1 if with_akb else 0, link)
-    except Exception as exc:
-        logger.warning(f'Итог замены ГАИ не записался: {exc}')
-    try:
-        append_repair_operation(
-            date, 'Замена ГАИ', company, ticket.get('darks') or '', 1, 1 if with_akb else 0, link,
-            f'Забрали {taken}. Отдали {new_data["gos"]}',
-        )
-    except Exception as exc:
-        logger.warning(f'Замена ГАИ в «Система ремонта ВВ» не записалась: {exc}')
-    finish_transit_ticket(ticket, name, f'Замена ГАИ {akb_text}. Отдан {new_data["gos"]}. Забран {taken}')
-    remember_operation({
-        'id': uid,
-        'date': date,
-        'operation': 'Замена ГАИ',
-        'company': company,
-        'darks': str(ticket.get('darks') or ''),
-        'bikes': 'забрали ' + (old_data.get('iot') or taken or '—') + ', отдали ' + (new_data.get('iot') or new_data.get('gos') or '—'),
-        'akb': 1 if with_akb else 0,
-        'doc': local_name,
-        'doc_url': link,
-        'remind': True,
-        'remind_done': False,
-        'text': remind,
-    })
-    return jsonify({'success': True})
+    return accept_transit_result(name, ticket, body, 'Замена ГАИ', 1, int(ticket.get('akb_mode') == 'с'),
+                                 old=old_data, new=new_data)
+
 
 @app.route('/admin/ops')
 @login_required
@@ -5723,13 +5905,15 @@ def api_make_document():
         title = {'postavka': 'Поставка', 'vyvoz': 'Вывоз', 'sverka': 'Сверка'}.get(kind, operation)
         for bike in bikes:
             log_rows.append([date, title, company, darks, bike.get('frame') or '', bike.get('gos') or '', bike.get('iot') or ''])
-    try:
-        if log_rows:
-            append_supply_log(log_rows)
-    except Exception as exc:
-        logger.warning(f'Журнал поставки не записался: {exc}')
-        log_note = 'sheet-failed'
-    filename = f'{darks}_{operation}_{date.replace(".", "")}.docx'
+    document_id = str(data.get('operation_id') or secure_operation_key(json.dumps(log_rows, sort_keys=True)))
+    journal_entry = {'rows': log_rows, 'text': f'{operation} · ДС {darks} · {date}'}
+    with data_file_lock('document-log'):
+        state = operation_journal.register('document-log', document_id, journal_entry)
+        if state == 'conflict':
+            return jsonify(success=False, error='С этим номером документа уже сохранены другие данные.'), 409
+        if state != 'done' and not deliver_document_log(document_id, journal_entry):
+            log_note = 'queued'
+    filename = f'{darks}_{operation}_{date.replace(".", "")}_{secure_operation_key(document_id)[:16]}.docx'
     try:
         upload_act(filename, buffer.getvalue())
     except Exception as exc:
@@ -6045,13 +6229,16 @@ def api_reconcile_sheet():
     if session.get('role') != 'admin':
         return jsonify({'success': False, 'error': 'Только для руководителя'}), 403
     try:
-        result = reconcile_from_google()
+        result = reconcile_from_google((request.get_json(silent=True) or {}).get('confirmed'))
+        if 'preview' in result:
+            return jsonify(success=False, preview=result['preview'])
         return jsonify({
             'success': True,
             'sheet': result['sheet'],
             'open': result['open'],
             'closed': result['closed'],
-            'message': f"В таблице {result['sheet']} заявок, открытых {result['open']}. Лишние в базе закрыты: {result['closed']}.",
+            'message': (f"Сверено заявок — {result['sheet']}, открытых — {result['open']}, закрыто — {result['closed']}."
+                        + (f" Повторяющихся номеров — {result['duplicates']}. Строки указаны в разделе «Не дошло»." if result['duplicates'] else '')),
         })
     except Exception as e:
         logger.error(f'Сверка с таблицей не удалась: {e}')
@@ -6164,12 +6351,13 @@ def notify_master_route(master_name):
 @app.route('/api/batch_update', methods=['POST'])
 @login_required
 def api_batch_update():
+    if session.get('role') != 'admin':
+        abort(403)
     data = request.json
     changes = data.get('changes', [])
     if not changes:
         return jsonify({'success': False, 'error': 'Нет изменений'})
-    with data_file_lock('curator-ticket-edit'):
-        updated = batch_update_masters(changes)
+    updated = batch_update_masters(changes)
     if updated:
         names = []
         for change in changes:
@@ -6635,14 +6823,32 @@ def route_snapshots():
 
 def route_outcomes(events):
     results = {}
-    by_day = {}
+    groups = {}
     for row in events:
-        if row.get('uid') and row.get('at'):
-            by_day.setdefault(row['at'].date().isoformat(), []).append(row)
-    for day, rows in by_day.items():
-        for row in sorted(normalized_events(rows), key=lambda item: item['at']):
-            key = (stats_master_key(row['master']), day, row['uid'])
-            results.setdefault(key, []).append(row['kind'])
+        if row.get('uid') and row.get('at') and row.get('kind') and row.get('master'):
+            key = (stats_master_key(row['master']), row['uid'], row['kind'])
+            groups.setdefault(key, {}).setdefault(row['priority'], set()).add((row['at'], row.get('event_id') or ''))
+    for (master, uid, kind), sources in groups.items():
+        # Independent timestamps in one source can represent genuine repeat repairs.
+        # Pair delayed copies from the other sources with the closest existing event.
+        occurrences = []
+        for priority in sorted(sources, reverse=True):
+            unmatched = set(range(len(occurrences)))
+            for stamp, raw_id in sorted(sources[priority]):
+                event_id = raw_id if raw_id.startswith('event:') else ''
+                match = next((i for i in unmatched if event_id and occurrences[i][1] == event_id), None)
+                if match is None:
+                    candidates = [i for i in unmatched if not (event_id and occurrences[i][1])
+                                  and abs(stamp - occurrences[i][0]) <= timedelta(days=1)]
+                    match = min(candidates, key=lambda i: abs(stamp - occurrences[i][0]), default=None)
+                if match is not None:
+                    unmatched.remove(match)
+                    if event_id:
+                        occurrences[match] = (occurrences[match][0], event_id)
+                else:
+                    occurrences.append((stamp, event_id))
+        for stamp, _ in occurrences:
+            results.setdefault((master, stamp.date().isoformat(), uid), []).append(kind)
     return results
 
 
@@ -6791,7 +6997,7 @@ def admin_history_hide_dispute(uid):
     return jsonify({'success': True})
 
 def pending_delivery_rows():
-    queue_data = _load_queue()
+    queue_data = read_queue()
     try:
         restore_evacuation_queue(queue_data)
     except Exception as exc:
@@ -6806,7 +7012,7 @@ def pending_delivery_rows():
             what = ('Ждёт записи статуса или отчёта' if 'report' in delivery_steps
                     else 'Ждёт записи в журнал Транзита')
         else:
-            what = 'Ждёт записи статуса' if task.get('type') == 'status_update' else report_label(task)
+            what = {'status_update':'Ждёт записи статуса', 'assign':'Ждёт записи назначения'}.get(task.get('type'), report_label(task))
         rows.append({
             'kind': 'Эвакуация' if is_evacuation else 'Заявка',
             'master': data.get('master') or '',
@@ -6843,6 +7049,11 @@ def pending_delivery_rows():
             'note': f"ДС {item.get('darks') or '—'} · Вело {item.get('bikes', '—')} · АКБ {item.get('akb', '—')}",
             'manual_google_review': True,
         })
+    for kind, title in [('admin-ticket', 'Задача администратора'), ('transit','Перевозка'), ('document-log','Документ'), ('notification', 'Уведомление куратору'), ('iot', 'Замена IoT'), ('repair-conflict', 'Расхождение ремонта')]:
+        for key, body, error in operation_journal.pending(kind, due=False):
+            rows.append({'kind': title, 'master': body.get('master', ''), 'uid': body.get('uid') or body.get('frame_number', ''),
+                         'what': error or 'Ожидает проверки', 'conflict_id':key if kind == 'repair-conflict' else '',
+                         'note': body.get('text') or str(body.get('fields') or body.get('body') or body)})
     return rows, queue_data.get('last_error') or '', queue_data.get('last_error_at') or ''
 
 @app.route('/admin/pending', methods=['GET', 'POST'])
@@ -6853,6 +7064,15 @@ def admin_pending():
     notice = ''
     error = ''
     if request.method == 'POST':
+        if request.form.get('reviewed_result'):
+            if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+                abort(403)
+            key = request.form['reviewed_result']
+            original, state = operation_journal.get('repair-conflict', key)
+            if original and state != 'done':
+                operation_journal.register('conflict-review',key,{'by':session.get('master_login'),'at':get_msk_now().isoformat()})
+                operation_journal.mark('repair-conflict',key,'done')
+            return redirect(url_for('admin_pending'), code=303)
         if request.form.get('confirmed_uid'):
             if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
                 abort(403)
@@ -6868,16 +7088,20 @@ def admin_pending():
             flash('Сверка записи в Google отмечена.')
             return redirect(url_for('admin_pending'), code=303)
         try:
-            flush_queue()
-            retry_pending_shifts()
+            try:
+                flush_queue()
+            finally:
+                retry_pending_deliveries()
             notice = 'Оставшиеся операции показаны ниже. Сайт продолжит отправку автоматически.'
         except Exception as exc:
             error = 'Google не принял: ' + str(exc)[:240]
     rows, last_error, last_at = pending_delivery_rows()
     if not error and last_error and rows:
         error = last_error
+    duplicates = (read_cache('ticket_conflicts.json') or {}).get('conflicts', {})
+    duplicates = sorted(duplicates.items(), key=lambda item: all(row['status'] == 'done' for row in item[1]))
     return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
-                           csrf=csrf_token())
+                           duplicates=duplicates, csrf=csrf_token())
 
 
 @app.post('/admin/pending/evacuation')
@@ -7196,7 +7420,7 @@ def admin_field_schedule():
     rows, fresh = cached_schedule_data(_roster_rows, title, 180, lambda: schedule_roster(title))
     warning = '' if fresh else 'Показан последний загруженный график. Google Таблицы сейчас недоступны.'
     try:
-        dates, people = field_calendar(rows or [], [], shift_report_items(), month, today)
+        dates, people = field_calendar(rows or [], [], shift_report_items(), month, today, accounts=active_accounts())
         if not people:
             warning = 'В листе не найдены сотрудники выбранной команды.'
     except Exception as exc:
@@ -7217,7 +7441,7 @@ def field_schedule_reports():
     rows, fresh = cached_schedule_data(_roster_reports, 'reports', 90, lambda:
         get_sheet_client().values_get("'Ежедневный отчет'!A2:D").get('values', []))
     reports = schedule_reports((tuple(_sheet_cell(row, i) for i in range(4)) for row in rows or []),
-                               shift_report_items(), day.replace(day=1))
+                               shift_report_items(), day.replace(day=1), active_accounts())
     return jsonify({'verified': fresh, 'reports': [
         {'person': name, 'day': date.day, 'start': report.get('start'), 'end': report.get('end')}
         for (name, date), report in reports.items()
@@ -7237,7 +7461,7 @@ def field_schedule_activity():
     events, archive = data or ([], 'unavailable')
     return jsonify({'partial': archive != 'current', 'activity': [
         {'person': name, 'day': date.day, 'repairs': counts[0], 'replacements': counts[1]}
-        for (name, date), counts in schedule_activity(events, month).items()
+        for (name, date), counts in schedule_activity(events, month, active_accounts()).items()
     ]})
 
 
@@ -7319,7 +7543,7 @@ def master_report(name):
         day=day.isoformat(),
         day_ru=day.strftime('%d.%m.%Y'),
         forced=forced,
-        closed_count=closed_on_day(name, day.isoformat()),
+        **shift_outcome_counts(name, day.isoformat()),
     )
 
 @app.route('/master/<name>/report', methods=['POST'])
@@ -7361,13 +7585,23 @@ def master_report_save(name):
         'status': status,
         'status_label': SHIFT_STATUSES[status],
         'comment': comment,
-        'closed_count': closed_on_day(name, day.isoformat()),
+        **shift_outcome_counts(name, day.isoformat()),
         'saved_at': get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
     }
-    save_shift_report_item(item)
     return finish_shift_report(name, item)
 
 def finish_shift_report(name, item):
+    with data_file_lock('shift-delivery'):
+        prior = next((r for r in shift_report_items() if r.get('master') == name and r.get('date') == item.get('date')), None)
+        if prior:
+            if any(prior.get(k) != item.get(k) for k in ('start', 'end', 'status', 'comment', 'mileage', 'expenses')):
+                return jsonify(success=False, error='За эту смену уже сохранён отчёт с другими данными.'), 409
+            return jsonify(success=True, message='Этот отчёт уже сохранён.', next=url_for('master_overview', name=name))
+        remember_pending_shift(item, False, False)
+        return deliver_shift_report(name, item)
+
+
+def deliver_shift_report(name, item):
     save_shift_report_item(item)
     db_ok = False
     try:
@@ -7408,12 +7642,15 @@ def finish_shift_report(name, item):
     return jsonify({'success': True, 'message': note or 'Отчёт сохранён', 'next': url_for('master_overview', name=name)})
 
 def pending_shift_items():
-    raw = read_cache('pending_shifts.json') or {}
-    items = raw.get('items') if isinstance(raw, dict) else []
-    return items if isinstance(items, list) else []
+    return read_list_file('pending_shifts.json', 'items')['items']
+
+
+def save_pending_shifts(rows):
+    if not write_cache('pending_shifts.json', {'items': rows}):
+        raise OSError('Не удалось сохранить очередь отчётов смены')
 
 def remember_pending_shift(item, sheet_ok, debrief_ok, error=''):
-    rows = [row for row in pending_shift_items() if not (row.get('master') == item.get('master') and row.get('date') == item.get('date'))]
+    rows = [row for row in pending_shift_items() if not (row.get('item', {}).get('master') == item.get('master') and row.get('item', {}).get('date') == item.get('date'))]
     rows.append({
         'item': item,
         'sheet': not sheet_ok,
@@ -7421,17 +7658,25 @@ def remember_pending_shift(item, sheet_ok, debrief_ok, error=''):
         'error': str(error or '')[:300],
         'at': get_msk_now().strftime('%d.%m.%Y %H:%M'),
     })
-    write_cache('pending_shifts.json', {'items': rows[-500:]})
+    save_pending_shifts(rows)
 
 def drop_pending_shift(item):
     rows = [row for row in pending_shift_items() if not (row.get('item', {}).get('master') == item.get('master') and row.get('item', {}).get('date') == item.get('date'))]
-    write_cache('pending_shifts.json', {'items': rows})
+    save_pending_shifts(rows)
 
 def retry_pending_shifts():
+    with data_file_lock('shift-delivery', blocking=False) as acquired:
+        return send_pending_shifts() if acquired else 0
+
+
+def send_pending_shifts():
+    if not pending_shift_items():
+        return 0
     left = []
     sent = 0
     for row in pending_shift_items():
         item = row.get('item') or {}
+        save_shift_report_item(item)
         need_sheet = bool(row.get('sheet'))
         need_debrief = bool(row.get('debrief'))
         error = ''
@@ -7454,7 +7699,7 @@ def retry_pending_shifts():
             left.append(row)
         else:
             sent += 1
-    write_cache('pending_shifts.json', {'items': left})
+    save_pending_shifts(left)
     return sent, left
 
 @app.route('/master/<name>')
@@ -7701,11 +7946,12 @@ def master_trunk(name):
                     receiver = data.setdefault(other, {})
                     sender[part_name] = balance - qty
                     receiver[part_name] = int(receiver.get(part_name) or 0) + qty
-                    data['_transfers'] = (receipts + [token])[-500:]
+                    record_stock_move(data, token + ':out', name, 'Отдал ' + other, part_name, qty, token)
+                    record_stock_move(data, token + ':in', other, 'Получил от ' + name, part_name, qty, token)
+                    data['_transfers'] = receipts + [token]
                     save_trunks(data)
             if not error:
-                queue_part_move(name, 'Отдал ' + other, part_name, qty, uid=token)
-                queue_part_move(other, 'Получил от ' + name, part_name, qty, uid=token)
+                drain_trunk_moves()
                 return redirect(url_for('master_trunk', name=name, transferred=1))
     elif request.method == 'POST':
         names = request.form.getlist('part')
@@ -7727,37 +7973,60 @@ def master_trunk(name):
         if source not in ('ceh', 'zelenograd'):
             error = 'Выберите склад'
             plan = []
-        if source == 'zelenograd':
-            stock = load_zelenograd()
-            for part_name, qty in plan:
-                have = int(stock.get(part_name) or 0)
-                if have < qty:
-                    error = f'На складе Зеленоград «{part_name}» только {have} шт.'
-                    plan = []
-                    break
+        token = request.form.get('load_id', '')
+        if not re.fullmatch(r'[0-9a-f]{32}', token):
+            error = 'Обновите страницу для получения номера выдачи.'
         if not plan and not error:
             error = 'Отметьте запчасти и укажите количество'
-        for part_name, qty in plan:
-            if source == 'zelenograd':
-                ok, left = change_zelenograd(part_name, -qty)
-                if not ok:
-                    error = f'На складе Зеленоград «{part_name}» только {left} шт.'
-                    continue
-                queue_part_move(name, 'Взял со склада Зеленоград', part_name, qty)
-            else:
-                queue_part_move(name, 'Взял', part_name, qty)
-            change_trunk(name, part_name, qty)
-            loaded.append(f'{part_name} × {qty}')
-        if source == 'zelenograd' and loaded:
-            try:
-                write_zelenograd_sheet()
-            except Exception as exc:
-                logger.warning(f'Склад Зеленоград в таблицу не записался: {exc}')
-        if loaded:
-            notice = 'Загружено: ' + ', '.join(loaded)
+        if plan and not error:
+            with data_file_lock('trunks'), _trunk_lock:
+                data = load_trunks()
+                counts = {}
+                for part_name, qty in plan:
+                    counts[part_name] = counts.get(part_name, 0) + qty
+                receipt = [name, source, counts]
+                receipts = data.setdefault('_loads', {})
+                if token in receipts and receipts[token] != receipt:
+                    error = 'Эта выдача уже сохранена с другими позициями.'
+                elif token not in receipts:
+                    stock = warehouse_in(data) if source == 'zelenograd' else {}
+                    allocations = {}
+                    for part_name, qty in counts.items():
+                        if source == 'zelenograd' and int(stock.get(part_name) or 0) < qty:
+                            error = f'В Зеленограде недостаточно детали «{part_name}»'
+                            break
+                        if source == 'ceh':
+                            article = request.form.get('article_' + part_name, '')
+                            candidates = {entry['key']:entry for entry in workshop_stock(data) if entry['qty'] > 0}
+                            if article not in candidates or candidates[article]['qty'] < qty + allocations.get(article,0):
+                                error = f'Выберите артикул с достаточным остатком для «{part_name}»'
+                                break
+                            allocations[article] = allocations.get(article, 0) + qty
+                    if not error:
+                        bag = data.setdefault(name, {})
+                        for part_name, qty in counts.items():
+                            if source == 'zelenograd':
+                                stock[part_name] -= qty
+                                data.setdefault('_zel_dirty', {})[part_name] = stock[part_name]
+                            bag[part_name] = int(bag.get(part_name) or 0) + qty
+                            action = 'Взял со склада Зеленоград' if source == 'zelenograd' else 'Взял'
+                            record_stock_move(data, token + ':' + part_name, name, action, part_name, qty, token)
+                        used = data.setdefault('_workshop_issued', {})
+                        for article, qty in allocations.items():
+                            used[article] = used.get(article, 0) + qty
+                        receipts[token] = receipt
+                        save_trunks(data)
+            if not error:
+                drain_trunk_moves()
+                return redirect(url_for('master_trunk', name=name, loaded=1), code=303)
     rows, total_qty = trunk_rows(name)
     stock = [row for row in rows if row['qty'] > 0]
-    zel = load_zelenograd()
+    try:
+        zel = load_zelenograd()
+    except Exception as exc:
+        logger.warning('Склад Зеленоград недоступен: %s', type(exc).__name__)
+        zel = {}
+        error = error or 'Остатки Зеленограда сейчас недоступны.'
     zelenograd = []
     for part_name, price in PARTS:
         qty = int(zel.get(part_name) or 0)
@@ -7772,8 +8041,9 @@ def master_trunk(name):
         zelenograd=zelenograd,
         total_qty=total_qty,
         error=error,
-        notice=notice or ('Запчасть передана' if request.args.get('transferred') == '1' else ''),
-        transfer_id=secrets.token_hex(16),
+        notice=notice or ('Багажник пополнен' if request.args.get('loaded') else '') or ('Запчасть передана' if request.args.get('transferred') == '1' else ''),
+        transfer_id=secrets.token_hex(16), load_id=secrets.token_hex(16),
+        warehouse_articles=workshop_stock(),
         now=get_msk_now().strftime('%H:%M:%S'),
     )
 
@@ -8087,8 +8357,10 @@ def save_purchase_catalog(catalogs):
     _write_json(PURCHASE_FILE, {'catalogs': catalogs})
 
 def load_purchase_cart():
-    data = _read_json(PURCHASE_CART, {})
-    return data if isinstance(data, dict) else {}
+    data = read_json_if_present(PURCHASE_CART, {})
+    if not isinstance(data, dict):
+        raise ValueError('Не удалось прочитать корзину')
+    return data
 
 def save_purchase_cart(data):
     temporary = PURCHASE_CART + '.tmp'
@@ -8206,13 +8478,15 @@ def api_purchase_cart():
         else:
             bag[article] = qty
         cart[code] = bag
+        cart.setdefault('_order_keys', {})[code] = secrets.token_hex(16)
         save_purchase_cart(cart)
     return jsonify({'success': True, 'cart': cart})
 
 def load_purchase_orders():
-    data = _read_json(PURCHASE_ORDERS, {})
-    orders = data.get('orders') if isinstance(data, dict) else []
-    return orders if isinstance(orders, list) else []
+    data = read_json_if_present(PURCHASE_ORDERS, {'orders': []})
+    if not isinstance(data, dict) or not isinstance(data.get('orders'), list):
+        raise ValueError('Историю закупок не удалось прочитать. Создание заказа остановлено.')
+    return data['orders']
 
 def save_purchase_orders(orders):
     temporary = PURCHASE_ORDERS + '.tmp'
@@ -8222,7 +8496,7 @@ def save_purchase_orders(orders):
     os.replace(temporary, PURCHASE_ORDERS)
 
 
-def workshop_stock():
+def workshop_stock(trunks=None):
     stock = {}
     for order in load_purchase_orders():
         for item in order.get('workshop_receipt') or []:
@@ -8232,7 +8506,39 @@ def workshop_stock():
                 'name': item['name'], 'qty': 0,
             })
             entry['qty'] += item['qty']
+    used = (load_trunks() if trunks is None else trunks).get('_workshop_issued', {})
+    used = dict(used)
+    for move in workshop_consumption():
+        if move.get('article_key'):
+            key = move['article_key']
+            used[key] = used.get(key, 0) + move['qty']
+    for (supplier, article), entry in stock.items():
+        key = json.dumps([supplier, article], ensure_ascii=False)
+        entry['key'] = key
+        entry['qty'] -= used.get(key, 0)
     return sorted(stock.values(), key=lambda row: (row['name'].casefold(), row['article']))
+
+def workshop_consumption(pilot=False):
+    from shop import shop_file
+    path = shop_file(pilot=pilot)
+    return read_json_if_present(path, {}).get('uses', [])
+
+
+def workshop_options(pilot):
+    rows = workshop_stock()
+    if pilot:
+        demo_usage = {}
+        for use in workshop_consumption(True):
+            key = use.get('article_key')
+            demo_usage[key] = demo_usage.get(key, 0) + use['qty']
+        for row in rows:
+            row['qty'] -= demo_usage.get(row['key'], 0)
+    return rows
+
+
+app.config['WORKSHOP_STOCK'] = workshop_options
+app.config['WORKSHOP_STOCK_LOCK'] = lambda: data_file_lock('trunks')
+
 
 def purchase_catalog_by_id(code):
     for catalog in load_purchase_catalog():
@@ -8273,7 +8579,7 @@ def write_supply_sheet(orders):
     book = get_sheet_client()
     try:
         sheet = book.worksheet(SUPPLY_SHEET)
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         sheet = book.add_worksheet(SUPPLY_SHEET, rows=3000, cols=9)
     header = sheet.row_values(1)
     if header[:9] != SUPPLY_HEADER:
@@ -8297,12 +8603,28 @@ def write_supply_sheet(orders):
                 '' if price is None else price,
                 amount,
             ])
-    used = len(sheet.col_values(1)) - 1
-    rows.extend([[''] * len(SUPPLY_HEADER) for _ in range(max(0, used - len(rows)))])
-    if len(rows) + 1 > sheet.row_count:
-        sheet.add_rows(len(rows) + 1 - sheet.row_count)
-    if rows:
-        sheet.update(values=rows, range_name=f'A2:I{1 + len(rows)}', value_input_option='RAW')
+    existing = sheet.get('A:I')
+    owned = {o['id'] for o in orders}
+    positions = {}
+    for number, row in enumerate(existing[1:], 2):
+        if row and row[0] in owned:
+            positions.setdefault(row[0], []).append(number)
+    ranges, new = [], []
+    for row in rows:
+        available = positions.get(row[0])
+        if available:
+            pos = available.pop(0)
+            if list(existing[pos-1]) != [str(v) for v in row]:
+                ranges.append({'range': f'A{pos}:I{pos}', 'values': [row]})
+        else:
+            new.append(row)
+    for remaining in positions.values():
+        for pos in remaining:
+            ranges.append({'range': f'A{pos}:I{pos}', 'values': [[''] * 9]})
+    if ranges:
+        sheet.batch_update(ranges, value_input_option='RAW')
+    if new:
+        sheet.append_rows(new, table_range='A:I', value_input_option='RAW', insert_data_option='INSERT_ROWS')
 
 
 def retry_purchase_sync():
@@ -8374,6 +8696,23 @@ def api_purchase_order():
     with data_file_lock('purchase-cart'):
         cart = load_purchase_cart()
         bag = cart.get(code) if isinstance(cart.get(code), dict) else {}
+        orders = load_purchase_orders()
+        keys = cart.setdefault('_order_keys', {})
+        key = keys.get(code)
+        attempt = str(data.get('attempt') or '')
+        previous = next((o for o in orders if (key and o.get('cart_key') == key) or
+                         (attempt and attempt == o.get('attempt') and o.get('supplier_id') == code)), None)
+        if previous:
+            if key and previous.get('cart_key') == key:
+                cart[code] = {}
+                keys.pop(code)
+                save_purchase_cart(cart)
+            return jsonify(success=True, order=previous, text=purchase_order_text(previous), cart=cart)
+        if 'expected' in data and data['expected'] != bag:
+            return jsonify(success=False, error='Корзина изменилась в другой вкладке. Обновите страницу.'), 409
+        if not key:
+            key = keys[code] = secrets.token_hex(16)
+            save_purchase_cart(cart)
         catalog = {item.get('article'): item for item in purchase_catalog_by_id(code).get('items') or []}
         items = []
         for article, qty in bag.items():
@@ -8392,10 +8731,10 @@ def api_purchase_order():
             })
         if not items:
             return jsonify({'success': False, 'error': 'Корзина пустая'})
-        orders = load_purchase_orders()
         now = get_msk_now()
         supplier = PURCHASE_TITLES[code]
         order = {
+            'cart_key': key, 'attempt': attempt,
             'id': next_purchase_number(supplier, now.strftime('%d.%m.%Y'), orders),
             'date': now.strftime('%d.%m.%Y'),
             'supplier_id': code,
@@ -8406,6 +8745,7 @@ def api_purchase_order():
         orders.insert(0, order)
         save_purchase_orders(orders)
         cart[code] = {}
+        keys.pop(code, None)
         save_purchase_cart(cart)
     warning = retry_purchase_sync()
     return jsonify({
@@ -8503,16 +8843,21 @@ def master_done(name, darks_number, uid):
         return jsonify({'success': False, 'error': 'Доступ запрещён'})
     with data_file_lock('repair-close'):
         ticket = find_cached_ticket(uid) or {}
-        if ticket.get('status') == 'done' or any(
-            task.get('uid') == uid and task.get('type') == 'done'
-            for task in read_queue().get('tasks', [])
-        ):
-            remove_ticket_from_master_cache(name, uid)
-            return jsonify({'success': True})
-        return finish_master_repair(name, darks_number, uid, ticket)
+        body = {'uid': uid, 'master': name, 'darks': darks_number, 'fields': request.form.to_dict()}
+        key = secure_operation_key(uid + ':' + (request.headers.get('X-Operation-ID') or json.dumps(body, sort_keys=True)))
+        stored, state = operation_journal.get('repair', key)
+        pending = [row for row in read_queue()['tasks'] if row.get('uid') == uid and row.get('type') == 'done']
+        if stored != body and (stored or ticket.get('status') == 'done' or pending):
+            operation_journal.register('repair-conflict', secure_operation_key(json.dumps(body,sort_keys=True)), body)
+            return jsonify(success=False, needs_review=True, error='Сервер сохранил результат для сверки с ранее принятым ремонтом.'), 409
+        if state == 'done':
+            return jsonify(success=True)
+        if not ticket:
+            return jsonify(success=False, error='Заявка временно недоступна.'), 503
+        return finish_master_repair(name, darks_number, uid, ticket, key, body)
 
 
-def finish_master_repair(name, darks_number, uid, ticket):
+def finish_master_repair(name, darks_number, uid, ticket, key, body):
     parts_raw = request.form.get('parts_json', '').strip()
     comment = request.form.get('comment', '').strip()
     legacy = request.form.get('parts', '').strip()
@@ -8524,7 +8869,12 @@ def finish_master_repair(name, darks_number, uid, ticket):
             return jsonify({'success': False, 'error': 'Не понял список запчастей'})
         if not isinstance(selected, list):
             selected = []
+    if not all(isinstance(item, dict) for item in selected):
+        return jsonify(success=False, error='Проверьте список запчастей'), 400
     raw = (legacy or comment or '').strip()
+    if not selected and raw.lower() != 'нет' and raw != 'Отказ от эвакуации':
+        return jsonify(success=False, error='Укажите запчасти или напишите «нет»'), 400
+    operation_journal.register('repair', key, body)
     if raw.lower() == 'нет' and not selected:
         parts = 'нет'
     elif raw == 'Отказ от эвакуации' and not selected:
@@ -8536,6 +8886,7 @@ def finish_master_repair(name, darks_number, uid, ticket):
             uid,
             ticket.get('gos', ''),
             darks_number,
+            operation_id=key,
         )
         if not ok:
             return jsonify({'success': False, 'error': parts_text})
@@ -8546,7 +8897,7 @@ def finish_master_repair(name, darks_number, uid, ticket):
     add_to_queue({
         'uid': uid,
         'source': source_of(uid),
-        'type': 'done',
+        'type': 'done', 'operation_id': key,
         'data': {'parts': event, 'detail': event, 'note': event, 'master': name, 'darks_number': darks_number, 'gos': ticket.get('gos', '')}
     })
     update_ticket_in_admin_cache(uid, 'done', event)
@@ -8557,6 +8908,7 @@ def finish_master_repair(name, darks_number, uid, ticket):
     else:
         notify_dark_event(darks_number, f'✅ {label} заявка выполнена', uid, 'done')
     maybe_ask_rating(darks_number, name)
+    operation_journal.mark('repair', key, 'done')
     return jsonify({'success': True})
 
 @app.route('/master/<name>/darks/<darks_number>/fail/<uid>')
@@ -8745,11 +9097,20 @@ def last_swap_row(sheet, columns):
                 if any(str(cell).strip() for cell in row)), default=1)
 
 
-def swap_accepted_at(task):
+def queued_at(task):
+    data = task.get('data') or {}
+    if data.get('accepted_at_iso'):
+        return datetime.fromisoformat(data['accepted_at_iso']).astimezone(MSK)
+    if data.get('accepted_at'):
+        return parse_created_date(data['accepted_at'])
     try:
         return datetime.fromtimestamp(float(task['qid'].split('-', 1)[0]), MSK)
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return get_msk_now()
+        return None
+
+
+def swap_accepted_at(task):
+    return queued_at(task) or get_msk_now()
 
 
 def swap_sheet():
@@ -9308,6 +9669,9 @@ def review_replacement(uid):
             if review.get('state') == 'archived':
                 flash('Эта замена уже снята со сверки.')
                 return redirect(back, code=303)
+            if (request.form.get('version') or '') != (review.get('version') or ''):
+                flash('Карточку изменили. Проверьте обновлённые данные.')
+                return redirect(back, code=303)
             if action == 'archive':
                 if review.get('state') == 'sending':
                     flash('Сначала подтвердите результат предыдущей отправки в Google.')
@@ -9376,11 +9740,6 @@ def close_replacement(uid, master, darks, event, note, details=None):
     update_ticket_in_admin_cache(uid, 'done', note, '✅ Выполнено')
     remove_ticket_from_master_cache(master, uid)
     mark_swap_done(uid)
-
-
-def notify_evacuation_accepted(darks_number, label, uid, master_name):
-    notify_dark_event(darks_number, f'✅ {label} заменен и готов к эксплуатации', uid, 'replaced')
-    maybe_ask_rating(darks_number, master_name)
 
 
 @app.route('/master/evacuation/replace', methods=['POST'])
@@ -9500,7 +9859,7 @@ def close_all_transit_tickets(uid, master_name, gos_number, parts=''):
                 continue
             
             update_ticket_in_admin_cache(ticket_uid, 'done', parts or 'Заменено Транзитом', '✅ Выполнено')
-            update_status_in_google_sheets(ticket_uid, '✅ Выполнено', parts or 'Заменено Транзитом')
+            # The queued write resolves the current row by ticket ID.
             
             add_to_queue({
                 'uid': ticket_uid,
@@ -9748,25 +10107,38 @@ def get_iot_curator_contacts():
 
 
 def get_iot_bag():
-    cache = read_cache(IOT_BAG_FILE)
-    if not cache:
-        return {'bag': []}
-    return cache
+    return read_list_file(IOT_BAG_FILE, 'bag')
+
+
+def read_list_file(filename, key):
+    data = read_json_if_present(get_cache_path(filename), {key: []})
+    if not isinstance(data, dict) or not isinstance(data.get(key), list):
+        raise ValueError(f'Некорректный файл {filename}')
+    return data
 
 
 def save_iot_bag(bag_data):
-    return write_cache(IOT_BAG_FILE, bag_data)
+    if not write_cache(IOT_BAG_FILE, bag_data):
+        raise OSError('Не удалось сохранить остаток IoT')
+    return True
 
 
 def get_iot_history():
-    cache = read_cache(IOT_HISTORY_FILE)
-    if not cache:
-        return {'history': []}
-    return cache
+    return read_list_file(IOT_HISTORY_FILE, 'history')
 
 
 def save_iot_history(history_data):
-    return write_cache(IOT_HISTORY_FILE, history_data)
+    if not write_cache(IOT_HISTORY_FILE, history_data):
+        raise OSError('Не удалось сохранить историю IoT')
+    return True
+
+
+def iot_stock_lock(view):
+    @wraps(view)
+    def handle(*args, **kwargs):
+        with data_file_lock('iot-replacements'):
+            return view(*args, **kwargs)
+    return handle
 
 
 def update_iot_source_column_j(old_iot, new_iot):
@@ -9791,7 +10163,7 @@ def update_iot_source_column_j(old_iot, new_iot):
         return False
 
 
-def write_iot_report(frame_number, new_iot, old_iot=''):
+def write_iot_report(frame_number, new_iot, old_iot='', operation_id=''):
     """Записывает отчёт в лист 'КОРРЕКТИРОВКИ ВЕЛО'"""
     try:
         sheet = get_iot_sheet_by_id(IOT_REPORT_SHEET_ID, "КОРРЕКТИРОВКИ ВЕЛО")
@@ -9799,17 +10171,7 @@ def write_iot_report(frame_number, new_iot, old_iot=''):
         now = get_msk_now()
         date_str = now.strftime('%d.%m')
         
-        all_values = sheet.get_all_values()
-        new_row = len(all_values) + 1
-        
-        sheet.update(f'A{new_row}:F{new_row}', [[
-            date_str,
-            'Изменить IOT',
-            frame_number,
-            new_iot,
-            '',
-            'IOT с прошивкой'
-        ]])
+        append_identified_rows(sheet, [[date_str, 'Изменить IOT', frame_number, new_iot, '', 'IOT с прошивкой']], operation_id, 13)
         
         logger.info(f"✅ Отчёт записан: {frame_number} → {new_iot}")
         return True
@@ -9942,6 +10304,7 @@ def iot_history_page():
 
 @app.route('/api/iot/load_bag', methods=['POST'])
 @login_required
+@iot_stock_lock
 def api_iot_load_bag():
     """Загружает IOT в багажник БЕЗ проверок"""
     if session.get('role') != 'iot':
@@ -9998,6 +10361,7 @@ def api_iot_load_bag():
 
 @app.route('/api/iot/remove_from_bag', methods=['POST'])
 @login_required
+@iot_stock_lock
 def api_iot_remove_from_bag():
     """Удаляет один IOT из багажника"""
     if session.get('role') != 'iot':
@@ -10033,6 +10397,7 @@ def api_iot_remove_from_bag():
 
 @app.route('/api/iot/clear_bag', methods=['POST'])
 @login_required
+@iot_stock_lock
 def api_iot_clear_bag():
     """Полностью очищает багажник"""
     if session.get('role') != 'iot':
@@ -10121,71 +10486,100 @@ def api_iot_replace():
         if not old_iot or not new_iot or not frame_number:
             return jsonify({'success': False, 'error': 'Недостаточно данных'})
         
-        bag_data = get_iot_bag()
-        current_bag = [item.get('iot') for item in bag_data.get('bag', [])]
-        
-        if new_iot not in current_bag:
-            return jsonify({'success': False, 'error': f'IOT {new_iot} не в багажнике'})
-        
-        vehicles_data = load_iot_vehicles()
-        if new_iot in vehicles_data:
-            bag_data['bag'] = [item for item in bag_data.get('bag', []) if item.get('iot') != new_iot]
-            save_iot_bag(bag_data)
-            return jsonify({
-                'success': False,
-                'error': f'IOT {new_iot} уже установлен на велосипеде {vehicles_data[new_iot].get("frame_number", "")}! Верните его в цех.'
-            })
-        
-        # 1. Запись в "КОРРЕКТИРОВКИ ВЕЛО"
-        write_iot_report(frame_number, new_iot, old_iot)
-        
-        # 2. Запись в "Все IoT" столбец J (в строку СТАРОГО IOT)
-        update_iot_source_column_j(old_iot, new_iot)
-        
-        # 3. Обновляем кэш в памяти: помечаем старый IOT как заменённый
-        global _iot_source_memory
-        if _iot_source_memory and old_iot in _iot_source_memory:
-            now_str = get_msk_now().strftime('%d.%m')
-            _iot_source_memory[old_iot]['replaced_text'] = f"{now_str} поменяли на прошитый (новый IOT: {new_iot})"
-            # Сохраняем в JSON
-            cache_data = {
-                'updated_at': get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
-                'iot_list': _iot_source_memory
-            }
-            write_cache(IOT_SOURCE_FILE, cache_data)
-            logger.info(f"✅ Кэш в памяти обновлён: {old_iot} помечен как заменённый")
-        
-        # 4. Убираем новый IOT из багажника
-        bag_data['bag'] = [item for item in bag_data.get('bag', []) if item.get('iot') != new_iot]
-        save_iot_bag(bag_data)
-        
-        # 5. Сохраняем в локальную историю
-        now = get_msk_now()
-        history_data = get_iot_history()
-        history_data['history'].append({
-            'type': 'replace',
-            'date': now.strftime('%d.%m'),
-            'time': now.strftime('%H:%M'),
-            'old_iot': old_iot,
-            'new_iot': new_iot,
-            'frame_number': frame_number,
-            'gos': gos,
-            'darks': darks,
-            'address': address,
-            'timestamp': now.strftime('%Y-%m-%d %H:%M:%S')
-        })
-        save_iot_history(history_data)
-        
-        logger.info(f"✅ IOT заменён: {old_iot} → {new_iot} (рама {frame_number})")
-        
+        key = secure_operation_key(json.dumps([frame_number, old_iot, new_iot, data.get('operation_id', '')]))
+        with data_file_lock('iot-replacements'):
+            previous, state = operation_journal.get('iot', key)
+            if previous is not None:
+                if state != 'done':
+                    deliver_iot_operation(key, previous)
+                return jsonify(success=True, message='Замена уже подтверждена')
+            return accept_iot_operation(key, data, new_iot)
+    except Exception as exc:
+        logger.warning('Замена IoT: %s', type(exc).__name__)
+        return jsonify(success=False, error='Запись не подтверждена. Проверьте раздел «Не дошло».'), 503
+
+
+def accept_iot_operation(key, data, new_iot):
+    bag_data = get_iot_bag()
+    current_bag = [item.get('iot') for item in bag_data.get('bag', [])]
+
+    if new_iot not in current_bag:
+        return jsonify({'success': False, 'error': f'IOT {new_iot} не в багажнике'})
+
+    for _, waiting, _ in operation_journal.pending('iot', due=False):
+        if (str(waiting.get('new_iot', '')).strip() == new_iot or
+                str(waiting.get('frame_number', '')).strip() == str(data['frame_number']).strip()):
+            return jsonify(success=False, needs_review=True,
+                           error='По этому модулю или раме уже есть неподтверждённая замена IoT.'), 409
+
+    vehicles_data = load_iot_vehicles()
+    if new_iot in vehicles_data:
         return jsonify({
-            'success': True,
-            'message': f'IOT {old_iot} заменён на {new_iot}'
+            'success': False,
+            'error': f'IOT {new_iot} уже установлен на велосипеде {vehicles_data[new_iot].get("frame_number", "")}! Верните его в цех.'
         })
-        
-    except Exception as e:
-        logger.error(f"Ошибка замены IOT: {e}")
-        return jsonify({'success': False, 'error': str(e)})
+
+    operation_journal.register('iot', key, data)
+    deliver_iot_operation(key, data)
+    return jsonify(success=True, message='Замена IoT подтверждена')
+
+
+def retry_iot_operations():
+    with data_file_lock('iot-replacements', blocking=False) as acquired:
+        if acquired:
+            for key, data, _ in operation_journal.pending('iot'):
+                try:
+                    deliver_iot_operation(key, data)
+                except Exception as exc:
+                    operation_journal.mark('iot', key, 'pending', str(exc))
+
+
+def deliver_iot_operation(key, data):
+    old_iot, new_iot, frame_number = (str(data[field]).strip() for field in ('old_iot','new_iot','frame_number'))
+    gos, darks, address = (data.get(field, '') for field in ('gos','darks','address'))
+    for step, write, args in [('report', write_iot_report, (frame_number,new_iot,old_iot,key)),
+                              ('source', update_iot_source_column_j, (old_iot,new_iot))]:
+        if operation_journal.register('iot-step', key+step, {}) != 'done':
+            if not write(*args):
+                raise ValueError('Нет подтверждения записи ' + ('корректировки' if step == 'report' else 'в лист «Все IoT»'))
+            operation_journal.mark('iot-step', key+step, 'done')
+    bag_data = get_iot_bag()
+    # 3. Обновляем кэш в памяти: помечаем старый IOT как заменённый
+    global _iot_source_memory
+    if _iot_source_memory and old_iot in _iot_source_memory:
+        now_str = get_msk_now().strftime('%d.%m')
+        _iot_source_memory[old_iot]['replaced_text'] = f"{now_str} поменяли на прошитый (новый IOT: {new_iot})"
+        # Сохраняем в JSON
+        cache_data = {
+            'updated_at': get_msk_now().strftime('%Y-%m-%d %H:%M:%S'),
+            'iot_list': _iot_source_memory
+        }
+        write_cache(IOT_SOURCE_FILE, cache_data)
+        logger.info(f"✅ Кэш в памяти обновлён: {old_iot} помечен как заменённый")
+
+    # 4. Убираем новый IOT из багажника
+    bag_data['bag'] = [item for item in bag_data.get('bag', []) if item.get('iot') != new_iot]
+    save_iot_bag(bag_data)
+
+    # 5. Сохраняем в локальную историю
+    now = get_msk_now()
+    history_data = get_iot_history()
+    history_data['history'] = [item for item in history_data['history'] if item.get('operation_id') != key]
+    history_data['history'].append({
+        'operation_id': key,
+        'type': 'replace',
+        'date': now.strftime('%d.%m'),
+        'time': now.strftime('%H:%M'),
+        'old_iot': old_iot,
+        'new_iot': new_iot,
+        'frame_number': frame_number,
+        'gos': gos,
+        'darks': darks,
+        'address': address,
+        'timestamp': now.strftime('%Y-%m-%d %H:%M:%S')
+    })
+    save_iot_history(history_data)
+    operation_journal.mark('iot', key, 'done')
 
 
 def mark_iot_flashed(old_iot):
@@ -10210,6 +10604,7 @@ def mark_iot_flashed(old_iot):
 
 @app.route('/api/iot/flash', methods=['POST'])
 @login_required
+@iot_stock_lock
 def api_iot_flash():
     """Прошивка IOT на велосипеде: модуль не снимается."""
     if session.get('role') != 'iot':
@@ -10287,11 +10682,6 @@ if __name__ == "__main__":
             logger.info("   ✅ IOT кэши созданы")
         except Exception as e:
             logger.error(f"   ❌ Ошибка создания IOT кэшей: {e}")
-        
-        queue_path = get_queue_path()
-        if not os.path.exists(queue_path):
-            write_queue({'tasks': [], 'last_sync': get_msk_now().strftime('%Y-%m-%d %H:%M:%S')})
-            logger.info("✅ Создана пустая очередь")
         
         logger.info("✅ ВСЕ КЭШИ УСПЕШНО СОЗДАНЫ!")
         

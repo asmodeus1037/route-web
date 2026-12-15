@@ -24,8 +24,23 @@ def schedule_month_title(month):
     return f'{MONTHS[month.month - 1]} {month.year % 100:02d}'
 
 
-def schedule_reports(reports, local_reports, month):
-    aliases = {alias: key for key, (_, names) in FIELD_TEAM.items() for alias in (key, *names)}
+def field_team(accounts):
+    team = dict(FIELD_TEAM)
+    for login, entry in (accounts or {}).items():
+        if entry.get('role', 'master') != 'master':
+            continue
+        name = entry.get('name') or ''
+        work = person_key(entry.get('work_name') or name)
+        known = next((key for key, (_, aliases) in FIELD_TEAM.items() if work == key or work in aliases), None)
+        key = known or person_key(name)
+        if key and key not in MANAGEMENT:
+            display, aliases = team.get(key, (name, ()))
+            team[key] = (display, tuple(dict.fromkeys((*aliases, work, person_key(login), person_key(name)))))
+    return team
+
+
+def schedule_reports(reports, local_reports, month, accounts=None):
+    aliases = {alias: key for key, (_, names) in field_team(accounts).items() for alias in (key, *names)}
     confirmed = {}
     for day, person, start, end in reports:
         stamp = report_time(day)
@@ -40,7 +55,7 @@ def schedule_reports(reports, local_reports, month):
     return confirmed
 
 
-def field_calendar(schedule, reports, local_reports, month, today, team='all', activity=None):
+def field_calendar(schedule, reports, local_reports, month, today, team='all', activity=None, accounts=None):
     total_days = monthrange(month.year, month.month)[1]
     dates = [date(month.year, month.month, number) for number in range(1, total_days + 1)]
     header = next((row for row in schedule if any(person_key(value) == 'фио' for value in row)), [])
@@ -55,7 +70,8 @@ def field_calendar(schedule, reports, local_reports, month, today, team='all', a
     if len(columns) != total_days:
         raise ValueError('В расписании не найдены все дни месяца')
 
-    confirmed = schedule_reports(reports, local_reports, month)
+    confirmed = schedule_reports(reports, local_reports, month, accounts)
+    roster = field_team(accounts)
 
     people = []
     activity = activity or {}
@@ -63,7 +79,7 @@ def field_calendar(schedule, reports, local_reports, month, today, team='all', a
         name = person_key(row[name_index]) if len(row) > name_index else ''
         if not name or name in MANAGEMENT or name.startswith(('всего', 'фио', 'итого')):
             continue
-        is_field = name in FIELD_TEAM
+        is_field = name in roster
         if (team == 'field' and not is_field) or (team == 'shop' and is_field):
             continue
         if not is_field and not any(str(row[col]).strip() for col in columns.values() if col < len(row)):
@@ -80,16 +96,16 @@ def field_calendar(schedule, reports, local_reports, month, today, team='all', a
             repairs, replacements = activity.get((name, day), (0, 0))
             days.append({'day': day, 'mark': mark, 'working': works, 'state': state, 'report': report,
                          'repairs': repairs, 'replacements': replacements})
-        people.append({'key': name, 'name': FIELD_TEAM[name][0] if is_field else str(row[name_index]).strip(),
+        people.append({'key': name, 'name': roster[name][0] if is_field else str(row[name_index]).strip(),
                        'days': days, 'group': 'Выездные' if is_field else 'Мастерская', 'field': is_field})
     people.sort(key=lambda person: not person['field'])
     return dates, people
 
 
-def schedule_activity(events, month=None):
+def schedule_activity(events, month=None, accounts=None):
     from field_stats import normalized_events
 
-    aliases = {alias: key for key, (_, names) in FIELD_TEAM.items() for alias in (key, *names)}
+    aliases = {alias: key for key, (_, names) in field_team(accounts).items() for alias in (key, *names)}
     result = {}
     if month:
         events = [row for row in events if row['at'].date().replace(day=1) == month]

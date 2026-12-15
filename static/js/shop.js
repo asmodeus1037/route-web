@@ -43,6 +43,18 @@ document.querySelectorAll('[data-part-picker]').forEach((picker) => {
         }, 'Уменьшить: ' + name);
         const more = partButton('+', () => qty.stepUp(), 'Увеличить: ' + name);
         row.append(label, less, qty, more, partButton('×', remove, 'Убрать: ' + name));
+        const articles = JSON.parse(document.getElementById('warehouse-options').textContent);
+        const nonStock = JSON.parse(document.getElementById('non-stock-parts').textContent);
+        if (articles.length && !nonStock.includes(name)) {
+            const select = document.createElement('select');
+            select.name = 'article_' + name;
+            select.required = true;
+            select.add(new Option('Выберите артикул цех-склада', ''));
+            for (const article of articles.filter(a => a.qty > 0)) {
+                select.add(new Option(article.article + ' · ' + article.name + ' · ' + article.qty + ' шт.', article.key));
+            }
+            row.appendChild(select);
+        }
         selected.appendChild(row);
         items.set(name, row);
         query.value = '';

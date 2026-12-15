@@ -113,6 +113,7 @@
                 <form class="management-form review-form" id="replacement-review" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="check">
+                    <input type="hidden" name="version" value="{{ review.version|default('') }}">
                     <fieldset>
                         <legend>Даркстор замены</legend>
                         <label>Номер ДС <input name="darks_number" value="{{ review.darks_number or data.darks_number or '' }}" inputmode="numeric" maxlength="20"></label>
@@ -180,6 +181,7 @@
                 <form class="review-action" method="post" action="{{ url_for('review_replacement', uid=task.uid) }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}">
                     <input type="hidden" name="action" value="archive">
+                    <input type="hidden" name="version" value="{{ review.version|default('') }}">
                     <button class="btn btn-view" type="submit">Снять со сверки</button>
                 </form>
             {% endif %}

@@ -107,6 +107,7 @@ var cart = {{ cart|tojson }};
 var active = (catalogs[0] && catalogs[0].id) || '';
 var section = 'Все';
 var cartSaves = Promise.resolve();
+var orderAttempts = {};
 var unsaved = new Map();
 var savingOrder = false;
 var favoritesKey = 'purchase-favorites-v1';
@@ -280,16 +281,19 @@ function saveOrder() {
     if (savingOrder) return;
     savingOrder = true;
     var catalog = active;
+    var expected = Object.assign({}, cart[catalog]);
+    var attempt = orderAttempts[catalog] || (orderAttempts[catalog] = crypto.randomUUID());
     cartSaves.then(function() {
         if (Array.from(unsaved.values()).some(function(item) { return item.catalog === catalog; })) throw new Error('В корзине есть несохранённые изменения. Повторите ввод количества.');
         return fetch('/api/purchase_order', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({catalog: catalog})
+        body: JSON.stringify({catalog: catalog, expected: expected, attempt: attempt})
         });
     }).then(function(response) { return response.json(); }).then(function(data) {
         if (!data.success) { alert(data.error || 'Не записалось'); return; }
+        delete orderAttempts[catalog];
         cart[catalog] = (data.cart || {})[catalog] || {};
         renderBoard();
         renderCart();
@@ -344,6 +348,7 @@ function nudge(node, delta) {
     setQty(article, qty);
 }
 function setQty(article, qty) {
+    delete orderAttempts[active];
     var catalog = active;
     var mine = cart[catalog] || (cart[catalog] = {});
     if (qty) mine[article] = qty;

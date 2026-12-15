@@ -113,8 +113,9 @@
     </div>
 
     <form class="trunk-card" id="loadForm" method="post">
+        <input type="hidden" name="load_id" value="{{ load_id }}">
         <strong>Взять со склада</strong>
-        <p class="muted">Выберите, откуда забирать. Цех пока без ограничения. Со склада Зеленоград спишется столько, сколько там есть.</p>
+        <p class="muted">Выберите склад. Для выдачи из цеха укажите артикул поставщика.</p>
         <label class="stock"><span><input type="radio" name="source" value="ceh" required> Цех-Склад</span></label>
         <label class="stock"><span><input type="radio" name="source" value="zelenograd"> Склад Зеленоград</span></label>
         {% if zelenograd %}
@@ -144,7 +145,7 @@
     </form>
     </dialog>
     <nav class="dock"></nav>
-    <script src="/static/js/master.js?v=29"></script>
+    <script src="/static/js/master.js?v=30"></script>
     <script>
         var dialog = document.getElementById('transferDialog');
         var transferForm = document.getElementById('transferForm');
@@ -164,6 +165,14 @@
             submit.disabled = true;
         });
         var catalog = {{ parts|map(attribute='name')|list|tojson }};
+        var articles = {{ warehouse_articles|tojson }};
+        function toggleArticles() {
+            var ceh = document.querySelector('[name="source"]:checked')?.value === 'ceh';
+            document.querySelectorAll('#chosen select').forEach(function(select) {
+                select.hidden = !ceh; select.disabled = !ceh; select.required = ceh;
+            });
+        }
+        document.querySelectorAll('[name="source"]').forEach(function(radio) { radio.addEventListener('change', toggleArticles); });
         var picker = document.getElementById('picker');
         var chosen = document.getElementById('chosen');
         picker.innerHTML = '<div class="part-field"><input class="part-query" type="text" placeholder="Например: камера" autocomplete="off" enterkeyhint="search"></div>';
@@ -204,7 +213,16 @@
                             field.value = next < 1 ? 1 : next;
                         });
                     });
+                    var select = document.createElement('select');
+                    select.name = 'article_' + partName;
+                    select.setAttribute('aria-label', 'Артикул для ' + partName);
+                    select.add(new Option('Выберите позицию цех-склада', ''));
+                    articles.filter(function(a) { return a.qty > 0; }).forEach(function(a) {
+                        select.add(new Option(a.article + ' · ' + a.name + ' · ' + a.qty + ' шт.', a.key));
+                    });
+                    row.appendChild(select);
                     chosen.appendChild(row);
+                    toggleArticles();
                     input.value = '';
                     suggest.innerHTML = '';
                     input.focus();

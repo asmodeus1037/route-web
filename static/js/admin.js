@@ -1190,6 +1190,27 @@ function toggleDocKind() {
     loadActBikePicker();
 }
 
+var submissionAttempts = {};
+
+function submissionId(key, payload) {
+    var signature = JSON.stringify(payload);
+    var attempt = submissionAttempts[key];
+    if (!attempt) {
+        try { attempt = JSON.parse(sessionStorage.getItem(key)); } catch (_) {}
+    }
+    if (!attempt || attempt.signature !== signature || !attempt.id) {
+        var bytes = crypto.getRandomValues(new Uint8Array(16));
+        attempt = { signature: signature, id: Array.from(bytes, function(b) { return b.toString(16).padStart(2, '0'); }).join('') };
+        try { sessionStorage.setItem(key, JSON.stringify(attempt)); } catch (_) {}
+    }
+    submissionAttempts[key] = attempt;
+    return attempt.id;
+}
+
+function finishSubmission(key) {
+    delete submissionAttempts[key];
+    try { sessionStorage.removeItem(key); } catch (_) {}
+}
 var docBikes = { one: [], take: [], give: [] };
 
 function docListId(bucket) {
@@ -1333,6 +1354,7 @@ function submitDoc() {
         take_bikes: docBikes.take,
         give_bikes: docBikes.give
     };
+    payload.operation_id = submissionId('documentAttempt', payload);
     var submit = document.getElementById('docSubmit');
     submit.disabled = true;
     fetch('/api/make_document', {
@@ -1370,8 +1392,8 @@ function submitDoc() {
         document.body.appendChild(link);
         link.click();
         link.remove();
-        if (file.note.indexOf('sheet-failed') !== -1) showToastModern('Документ скачан, в таблицу не записался', 'error');
-        else showToastModern('Документ скачан', 'success');
+        finishSubmission('documentAttempt');
+        showToastModern(file.note === 'queued' ? 'Акт скачан. Сервер сохранит запись в таблицу при восстановлении связи.' : 'Документ скачан', 'success');
     })
     .catch(function(error) {
         alert(error.message || 'Не создалось');
@@ -1576,6 +1598,8 @@ function loadGaiPlates() {
 }
 
 function submitCreateTicket() {
+    var submit = document.getElementById('createTicketSubmit');
+    if (submit.disabled) return;
     var chosen = document.querySelector('input[name="createType"]:checked');
     var company = document.querySelector('input[name="createCompany"]:checked');
     var akb = document.querySelector('input[name="createAkb"]:checked');
@@ -1598,6 +1622,8 @@ function submitCreateTicket() {
         company: company ? company.value : '',
         akb: akb ? akb.value : ''
     };
+    payload.operation_id = submissionId('adminTicketAttempt', payload);
+    submit.disabled = true;
     fetch('/api/admin_ticket', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1609,8 +1635,9 @@ function submitCreateTicket() {
             alert(data.error || 'Не создалось');
             return;
         }
+        finishSubmission('adminTicketAttempt');
         var ticket = data.ticket;
-        if (ticket) {
+        if (ticket && !ticket.is_done && !getAllTickets().some(function(t) { return t.uid === ticket.uid; })) {
             var dir = ticket.direction || 'Без направления';
             if (!directionsData[dir]) directionsData[dir] = { tickets: [], active_count: 0 };
             directionsData[dir].tickets.push(ticket);
@@ -1629,12 +1656,16 @@ function submitCreateTicket() {
         var plate = document.getElementById('createPlate');
         if (plate) plate.innerHTML = '<option value="">Сначала укажите номер даркстора</option>';
         if (data.warning) alert(data.warning);
-        showToastModern(data.warning ? 'Заявка создана, есть предупреждение' : 'Заявка создана', 'success');
+        if (data.queued) {
+            showToastModern('Задача ' + data.uid + ' сохранена на сервере. Отправку в Google можно проверить в «Не дошло».', 'info');
+        } else {
+            showToastModern(data.warning ? 'Заявка создана, есть предупреждение' : 'Заявка создана', 'success');
+        }
         renderCurrentTab();
     })
     .catch(function(error) {
         alert(error.message || 'Нет сети');
-    });
+    }).finally(function() { submit.disabled = false; });
 }
 
 document.addEventListener('click', function() {
@@ -2130,8 +2161,20 @@ function reconcileSheet() {
     document.getElementById('syncSpinner').style.display = 'block';
     document.getElementById('syncStatus').textContent = 'Сверяю с таблицей...';
     document.getElementById('syncStatus').style.color = '#f59e0b';
-    fetch('/api/reconcile_sheet', { method: 'POST' })
-    .then(readApi)
+    function reconcile(confirmed) {
+        return fetch('/api/reconcile_sheet', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({confirmed: confirmed})}).then(readApi);
+    }
+    reconcile([]).then(function(data) {
+        if (!data.preview) return data;
+        if (!confirm('Закрыть отсутствующие в Google заявки (' + data.preview.length + ')?\n' + data.preview.join(', '))) {
+            return {success: true, message: 'Сверка отменена.'};
+        }
+        return reconcile(data.preview).then(function(result) {
+            if (result.preview) return {success: false, error: 'Список изменился. Повторите сверку.'};
+            return result;
+        });
+    })
     .then(function(data) {
         document.getElementById('syncSpinner').style.display = 'none';
         if (data.success) {

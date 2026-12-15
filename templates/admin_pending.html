@@ -14,8 +14,18 @@
     <p><a href="/admin">← В админку</a></p>
     <h1>Не дошло до таблицы</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
-    <p>Здесь видны принятые операции, которые ждут Google. Если указано «Нужна сверка записи», проверьте соответствующий лист перед повторной записью. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
-    <p><strong>Принято сервером, ждёт Google: {{ rows|length }}</strong></p>
+    <p>Здесь можно проверить отправку данных в Google и уведомлений кураторам. Если указано «Нужна сверка записи», проверьте соответствующий лист. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
+    <p><strong>Ждут отправки или проверки · {{ rows|length }}</strong></p>
+    {% if duplicates %}
+    <details class="ui-notice ui-notice--warning">
+        <summary>Повторяющиеся номера в Google — {{ duplicates|length }}</summary>
+        <p>Сверка пропускает эти номера. Для каждого номера проверьте указанные строки.</p>
+        <ul>{% for uid, entries in duplicates %}
+            <li><strong>{{ uid }}</strong> · {% for entry in entries %}«{{ entry.source }}», строка {{ entry.row }}
+                (ДС {{ entry.darks or '—' }}, {{ 'закрыта' if entry.status == 'done' else 'открыта' }}){% if not loop.last %} · {% endif %}{% endfor %}</li>
+        {% endfor %}</ul>
+    </details>
+    {% endif %}
     {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
     {% if notice %}<p class="ui-notice" role="status">{{ notice }}</p>{% endif %}
     {% if error %}
@@ -38,6 +48,7 @@
             <td>{{ row.uid or '—' }}</td>
             <td>{{ row.what }}</td>
             <td>
+                {% if row.conflict_id %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="reviewed_result" value="{{ row.conflict_id }}">Расхождение разобрано</button></form>{% endif %}
                 {{ row.note or '—' }}
                 {% if row.bikes %}
                 <div>Забрали {{ row.bikes[0] }}</div>
