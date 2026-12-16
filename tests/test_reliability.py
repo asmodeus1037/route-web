@@ -44,6 +44,39 @@ class ReliabilityTests(unittest.TestCase):
         self.stack.enter_context(patch.object(a, 'field_masters', return_value=['Иван', 'Сергей']))
         self.stack.enter_context(patch.object(a, 'PARTS_SET', {'Камера'}))
 
+    def test_ozon_catalog_from_admin(self):
+        a = self.site
+        client = a.app.test_client()
+        path = '/admin/purchase/ozon'
+        self.stack.enter_context(patch.object(a, 'active_accounts', return_value={'owner': {'role': 'admin'}}))
+        with client.session_transaction() as state:
+            state.update(authenticated=True, master_login='owner', role='admin')
+        page = client.get(path)
+        self.assertEqual(page.status_code, 200)
+        from html.parser import HTMLParser
+
+        class TokenParser(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                fields = dict(attrs)
+                if tag == 'input' and fields.get('name') == 'csrf':
+                    self.token = fields['value']
+
+        parser = TokenParser()
+        parser.feed(page.get_data(as_text=True))
+
+        def post(action, **fields):
+            return client.post(path, data=dict(action=action, csrf=parser.token, **fields))
+
+        self.assertEqual(post('category', name='Краска').status_code, 303)
+        self.assertEqual(post('category', name='Расходники').status_code, 303)
+        self.assertEqual(post('product', name='Матовая', category=1, url='https://ozon.ru/t/abc').status_code, 303)
+        self.assertEqual(post('delete_category', id=1).status_code, 400)
+        self.assertEqual(post('product', id=1, category=2, name='Эмаль', url='https://www.ozon.ru/product/42/').status_code, 303)
+        self.assertIn('href="https://www.ozon.ru/product/42/" target="_blank"', client.get(path).get_data(as_text=True))
+        self.assertEqual(post('delete_category', id=1).status_code, 303)
+        self.assertEqual(post('delete_product', id=1).status_code, 303)
+        self.assertNotIn('Эмаль', client.get(path).get_data(as_text=True))
+
     def test_queue_recovers_after_file_loss_preserving_order_and_time(self):
         a = self.site
         for kind in ('assign', 'done'):

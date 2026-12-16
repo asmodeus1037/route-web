@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Озон · Закупки</title>
+<link rel="stylesheet" href="/static/css/ui.css?v=1">
+<link rel="stylesheet" href="/static/css/management.css">
+<link rel="stylesheet" href="/static/css/page-caret.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f6;color:#152a42;font:16px/1.5 "Segoe UI",sans-serif}
+main{max-width:980px;margin:auto;padding:24px 16px 60px}h1{margin:.5em 0}h2{font-size:20px;margin:0}
+.tools,.line,.tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.tabs,.tools{margin:16px 0}
+.tabs a,.tabs strong,button,summary{font:inherit;font-weight:600;cursor:pointer}
+.tabs a,.tabs strong,button{background:white;border:1px solid #cbd6e4;border-radius:10px;padding:7px 14px;text-decoration:none}
+.tabs strong,button.primary{background:#154fbc;color:white}.box,section{margin:12px 0;background:white;border-radius:14px;padding:16px}
+.row{padding:10px 0;border-top:1px solid #dde4ee}.line{justify-content:space-between}
+.product{font-weight:650;overflow-wrap:anywhere;color:#174eae}.line details{flex:none}
+form.editor{display:grid;gap:9px;max-width:550px;margin:12px 0}
+label{display:grid;gap:3px}input,select{width:100%;padding:8px;font:inherit;border:1px solid #aebdd0;border-radius:8px}
+summary{color:#305680}.remove{color:#982a2a}.err{color:#9e2525}.row details{margin-top:5px}
+</style></head>
+<body class="ui ui-admin-page"><main>
+<a href="/admin">← В админку</a><h1>Закупки</h1>
+{% set management_section = 'stock' %}{% include 'management_nav.html' %}
+<nav class="tabs"><a href="{{ url_for('admin_purchase') }}">Каталоги поставщиков</a><strong aria-current="page">Озон</strong></nav>
+{% if error %}<p role="alert" class="err">{{ error }}</p>{% endif %}
+{% macro fields(action, id='') %}
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ action }}">
+{% if id %}<input type="hidden" name="id" value="{{ id }}">{% endif %}
+{% endmacro %}
+{% macro product_form(item=none) %}
+<form class="editor" method="post">{{ fields('product', item.id if item else '') }}
+<label>Название товара<input name="name" required maxlength="160" value="{{ item.name if item else '' }}"></label>
+<label>Ссылка на Озон<input name="url" type="url" required maxlength="4096" placeholder="https://www.ozon.ru/…" value="{{ item.url if item else '' }}"></label>
+<label>Категория<select name="category" required>
+{% for cat in categories %}<option value="{{ cat.id }}" {% if item and cat.id == item.category %}selected{% endif %}>{{ cat.name }}</option>{% endfor %}
+</select></label><div><button class="primary">Сохранить</button></div></form>
+{% endmacro %}
+<div class="box">
+{% if categories %}<details><summary>+ Добавить товар</summary>{{ product_form() }}</details>{% else %}<p>Создайте первую категорию, чтобы добавить в неё товары.</p>{% endif %}
+<details {% if not categories %}open{% endif %}><summary>+ Создать категорию</summary>
+<form class="editor" method="post">{{ fields('category') }}<label>Название категории<input name="name" required maxlength="160"></label><div><button>Создать</button></div></form></details>
+</div>
+{% for cat in categories %}
+<section><h2>{{ cat.name }}</h2>
+<details><summary>Изменить категорию</summary><form class="editor" method="post">{{ fields('category', cat.id) }}
+<label>Название категории<input name="name" required maxlength="160" value="{{ cat.name }}"></label><div><button>Сохранить</button></div></form>
+{% if not cat.products %}<form method="post" onsubmit="return confirm('Удалить пустую категорию?')">{{ fields('delete_category', cat.id) }}<button class="remove">Удалить категорию</button></form>{% endif %}</details>
+{% for item in cat.products %}<div class="row"><a class="product" href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.name }}</a>
+<details><summary>Изменить товар</summary>{{ product_form(item) }}
+<form method="post" onsubmit="return confirm('Удалить этот товар из списка?')">{{ fields('delete_product', item.id) }}<button class="remove">Удалить товар</button></form></details></div>
+{% else %}<p>Пока нет товаров.</p>{% endfor %}</section>
+{% endfor %}</main></body></html>

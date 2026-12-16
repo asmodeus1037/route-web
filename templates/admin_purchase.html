@@ -169,7 +169,7 @@ function renderTabs() {
     catalogs.forEach(function(item) {
         html += '<button type="button" class="' + (item.id === active ? 'on' : '') + '" onclick="pickCatalog(\'' + item.id + '\')">' + esc(item.title) + '</button>';
     });
-    document.getElementById('tabs').innerHTML = html;
+    document.getElementById('tabs').innerHTML = html + '<a class="refresh" style="color:inherit;text-decoration:none" href="{{ url_for("admin_purchase_ozon") }}">Озон</a>';
 }
 function pickCatalog(id) {
     active = id;

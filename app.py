@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 import urllib.parse
+import ozon_links
 import pytz
 import html
 import logging
@@ -8443,6 +8444,25 @@ def admin_purchase():
         notice=request.args.get('notice') or '',
         error=request.args.get('error') or '',
     )
+
+@app.route('/admin/purchase/ozon', methods=['GET', 'POST'])
+@login_required
+def admin_purchase_ozon():
+    if session.get('role') != 'admin':
+        return redirect(url_for('login_page'))
+    path = get_cache_path('ozon-links.sqlite3')
+    error = ''
+    if request.method == 'POST':
+        if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+            return 'Обновите страницу и повторите действие.', 403
+        try:
+            ozon_links.catalog(path, request.form)
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            return redirect(url_for('admin_purchase_ozon'), code=303)
+    return render_template('admin_purchase_ozon.html', categories=ozon_links.catalog(path),
+                           csrf=csrf_token(), error=error), 400 if error else 200
 
 @app.route('/admin/purchase/refresh', methods=['POST'])
 @login_required
