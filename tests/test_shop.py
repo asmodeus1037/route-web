@@ -1,0 +1,147 @@
+import os, sys, tempfile, types, unittest
+from unittest.mock import patch, Mock
+from contextlib import ExitStack
+
+class Workshop(unittest.TestCase):
+    def setUp(self):
+        stack=ExitStack()
+        self.addCleanup(stack.close)
+        tmp=stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(patch.dict(os.environ,ROUTE_CACHE_DIR=tmp))
+        if os.name=='nt':
+            stack.enter_context(patch.dict(sys.modules,fcntl=types.SimpleNamespace(flock=lambda *a:None,LOCK_EX=2,LOCK_NB=4)))
+        stack.enter_context(patch('threading.Thread.start'))
+        stack.enter_context(patch('requests.sessions.Session.request',side_effect=AssertionError('network')))
+        import app, shop
+        self.shop=shop
+        stack.enter_context(patch.dict(app.app.config,TESTING=True,SHOP_REGISTRY=lambda:[list(__import__('management').REGISTRY_HEADERS),['FRAME','ре111р','25-0001','Монстр','Vanta','Активный']],WORKSHOP_STOCK=lambda pilot:[]))
+        stack.enter_context(patch.object(app,'active_accounts',return_value={k:{'role':k} for k in ('shop','shop_admin','admin')}))
+        stack.enter_context(app.app.app_context())
+        self.c=app.app.test_client()
+        self.login('admin')
+
+    def login(self,k):
+        with self.c.session_transaction() as s:
+            s.update(role=k,authenticated=True,master_name=k,master_login=k,account_id=k,shop_csrf='ok')
+
+    def post(self,path='manage',**kw):
+        return self.c.post('/shop/'+path,data=dict(csrf='ok',sn='FRAME',**kw))
+
+    def bike(self):
+        return self.shop.find_bike(self.shop.load_state(),'FRAME')
+
+    def cycle(self):
+        self.login('admin')
+        self.post(action='intake',value='25-0001',note='Тормоз',reopen=(self.bike() or {}).get('revision',0))
+        n=self.bike()['revision']
+        self.login('shop_admin')
+        self.post('take',revision=n)
+        self.post('finish',revision=n+1,part_Камера=2,comment='Камера')
+        self.post('finish',revision=n+1,part_Камера=2,comment='Камера')
+        self.post('approve',revision=n+2,grade='1')
+        self.assertEqual(self.bike()['status'],'НА ПРОВЕРКУ')
+        self.login('admin')
+        self.post('approve',revision=n+2,grade='1')
+        self.assertEqual(self.bike()['status'],'СВОБОДЕН')
+
+    def test_return(self):
+        self.cycle()
+        self.assertEqual(len(self.shop.load_state()['uses']),1)
+        self.post(action='dispatch',revision=self.bike()['revision'],value='9096')
+        self.cycle()
+        state=self.shop.load_state()
+        case=state['cases'][self.bike()['repair_id']]
+        self.assertEqual(case['reason'],'Ранний возврат')
+        for view in ('mine','review','parts','history','movement','cases','queue'):
+            self.assertEqual(self.c.get('/shop?view='+view).status_code,200)
+        self.post(action='decide',id=case['id'],version=0,value='Некачественный ремонт',note='Возврат')
+        people=self.shop.statistics(self.shop.load_state(),case['previous']['timestamp'][:7])
+        self.assertEqual((people['shop_admin']['approved'],people['shop_admin']['reworks']),(1,1))
+        self.login('shop')
+        self.assertEqual(self.post(action='plan',value='100').status_code,403)
+
+    def test_missing_movement(self):
+        self.cycle()
+        self.cycle()
+        case=self.shop.load_state()['cases'][self.bike()['repair_id']]
+        self.assertFalse(case['decision'])
+        self.assertIn('Нет подтверждённого',case['reason'])
+
+    def test_sync(self):
+        self.cycle()
+        with patch.object(self.shop,'publish',side_effect=TimeoutError),patch.dict(self.shop.current_app.config,SHOP_CLIENT=Mock()):
+            self.shop.sync_once()
+        self.assertTrue(self.shop.pending_events(self.shop.load_state()))
+        with patch.object(self.shop,'publish'),patch.dict(self.shop.current_app.config,SHOP_CLIENT=Mock()):
+            self.shop.sync_once()
+        self.assertFalse(self.shop.pending_events(self.shop.load_state()))
+
+
+    def test_backup(self):
+        from shop_sheets import backup_rows,project,restore_snapshot
+        self.cycle()
+        state=self.shop.load_state()
+        state['sample']=os.urandom(60000).hex()
+        data=project(backup_rows(state,'2026-12-17'))
+        self.assertEqual(list(data),['Копии'])
+        self.assertEqual(restore_snapshot(data['Копии']),state)
+        with self.assertRaises(ValueError):restore_snapshot(data['Копии'][1:])
+
+    def test_receipt_and_rework(self):
+        self.post(action='intake',value='FRAME',note='Тормоз')
+        self.login('shop')
+        self.post('take',revision=1)
+        self.post('wait-parts',revision=2,needed_parts='камера',receipt='abc')
+        self.assertTrue(self.c.get('/shop/receipt/abc').json['received'])
+        self.post('finish',revision=3,part_Контроллер=1,comment='Контроллер')
+        self.login('admin')
+        self.assertFalse(self.c.get('/shop/receipt/abc').json['received'])
+        self.post('rework',revision=4,comment='Проверить тормоз')
+        self.assertFalse(self.bike()['master'])
+        self.assertFalse(self.shop.load_state()['uses'])
+        self.assertTrue(self.bike()['rework_pending'])
+
+    def test_iot(self):
+        self.post(action='intake',value='FRAME',note='IoT')
+        self.login('shop')
+        self.post('take',revision=1)
+        self.post(action='iot',revision=2,value='25-0001')
+        self.assertNotIn('iot_request',self.bike())
+        self.post(action='iot',revision=2,value='25-0022')
+        self.assertEqual(self.bike()['iot'],'25-0001')
+        self.login('admin')
+        self.post(action='accept',revision=3)
+        self.assertEqual(self.bike()['iot'],'25-0022')
+
+    def test_lost_reply(self):
+        from shop_sheets import publish,TABS,PREFIX,HEADER,BOOK
+        self.cycle()
+        events=self.shop.pending_events(self.shop.load_state())
+        book=Mock(id=BOOK)
+        book.worksheets.return_value=[Mock(title=PREFIX+t,id=712600+i) for i,t in enumerate(TABS)]
+        storage={t:[HEADER] for t in TABS}
+        def read(keys):
+            return {'valueRanges':[{'values':storage[k.split("'")[1][len(PREFIX):]]} for k in keys]}
+        def append(payload):
+            for req in payload['requests']:
+                block=req['appendCells']
+                storage[TABS[block['sheetId']-712600]].extend([[v['userEnteredValue']['stringValue'] for v in row['values']] for row in block['rows']])
+            raise TimeoutError()
+        book.values_batch_get.side_effect=read
+        book.batch_update.side_effect=append
+        with self.assertRaises(TimeoutError):publish(book,events)
+        publish(book,events)
+        self.assertEqual(book.batch_update.call_count,1)
+        self.assertEqual(len(storage['Журнал']),len(events)+1)
+
+    def test_arrival(self):
+        client=Mock()
+        log=client.return_value.open_by_key.return_value.get_worksheet_by_id.return_value
+        log.get.return_value=[['17.12.2026','','17.12.2026','Замены вело','','FRAME','Дарк','9096','Склад']]
+        with patch.dict(self.shop.current_app.config,SHOP_CLIENT=client):
+            self.assertIn(b'FRAME',self.c.get('/shop/arrivals').data)
+            self.post(action='intake',value='FRAME',note='камера',source='1')
+            self.assertNotIn(b'FRAME',self.c.get('/shop/arrivals').data)
+            self.post(action='intake',value='FRAME',note='камера',source='1')
+            self.assertEqual(len(self.shop.load_state()['history']),1)
+            self.assertEqual(self.c.get('/shop/source?sn=FRAME').status_code,200)

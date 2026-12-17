@@ -37,7 +37,7 @@ from field_parts import (FIELD_PARTS, FIELD_PART_DEFAULT_QUANTITIES, FIELD_PART_
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeout
 
 app = Flask(__name__)
-from shop import shop_bp
+from shop import shop_bp, needs as shop_needs
 from management import accounts, csrf_token, management_bp, session_key
 from curator_survey import QUESTIONS, get_campaign, survey_progress, survey_report
 app.register_blueprint(shop_bp)
@@ -6014,6 +6014,8 @@ def management_registry_values():
 
 
 app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
+app.config['SHOP_CLIENT'] = get_gspread_client
+app.config['SHOP_REGISTRY'] = lambda: get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI').get_worksheet_by_id(0).get('A1:L')
 
 
 app.config['MANAGEMENT_CONFIGURED_ACCOUNTS'] = configured_accounts
@@ -7414,6 +7416,18 @@ def schedule_roster(title):
     return _roster_book.values_get(f"'{title}'!A1:AJ80")['values']
 
 
+def shop_shifts():
+    today=get_msk_now().date()
+    month=today.replace(day=1)
+    title=schedule_month_title(month)
+    rows,_=cached_schedule_data(_roster_rows,title,180,lambda:schedule_roster(title))
+    _,people=field_calendar(rows or [],[],[],month,today,team='shop',accounts=active_accounts())
+    return {p['name'].strip().casefold():sum(d['working'] and d['day']<=today for d in p['days']) for p in people}
+
+
+app.config['SHOP_SHIFTS']=shop_shifts
+
+
 def schedule_date():
     today = get_msk_now().date()
     try:
@@ -8489,6 +8503,7 @@ def admin_purchase():
         return redirect(url_for('login_page'))
     return render_template(
         'admin_purchase.html',
+        shop_needs=shop_needs(),
         catalogs=load_purchase_catalog(),
         cart=load_purchase_cart(),
         notice=request.args.get('notice') or '',
@@ -10779,6 +10794,8 @@ def api_iot_flash():
 # ============================================================
 # ЗАПУСК
 # ============================================================
+from shop import start_sync
+start_sync(app)
 ensure_queue_thread()
 
 if __name__ == "__main__":

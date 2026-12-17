@@ -28,7 +28,7 @@ document.querySelectorAll('[data-part-picker]').forEach((picker) => {
         qty.name = 'part_' + name;
         qty.min = '1';
         qty.max = '1000';
-        qty.value = '1';
+        qty.value = /подшипник|пружин/i.test(name) ? '2' : '1';
         qty.inputMode = 'numeric';
         qty.required = true;
         qty.setAttribute('aria-label', 'Количество: ' + name);
@@ -95,3 +95,69 @@ document.querySelectorAll('[data-open-parts]').forEach((button) => {
     button.addEventListener('click', () => dialog.showModal());
     dialog.querySelector('[data-close-parts]').addEventListener('click', () => dialog.close());
 });
+
+// Preserve repair submissions until this account can verify a server receipt.
+(() => {
+    const prefix = 'shop:pending:' + encodeURIComponent(document.body.dataset.user) + ':';
+    const notice = document.createElement('p');
+    notice.className = 'card';
+    notice.hidden = true;
+    document.querySelector('.top').after(notice);
+    function show(text) {
+        notice.hidden = false;
+        notice.textContent = text;
+    }
+    const forms = [...document.querySelectorAll('form[action="/shop/finish"],form[action="/shop/wait-parts"]')];
+    const busy = new Set();
+    async function send(key) {
+        if (busy.has(key)) return;
+        busy.add(key);
+        try {
+            const item = JSON.parse(localStorage.getItem(key));
+            if (!item || !['/shop/finish','/shop/wait-parts'].includes(item.path)) return;
+            const data = new URLSearchParams(item.data);
+            const id = key.slice(prefix.length);
+            const confirmed = async () => {
+                const r = await fetch('/shop/receipt/' + encodeURIComponent(id), {cache:'no-store'});
+                if (!r.ok || r.redirected) throw Error();
+                return (await r.json()).received;
+            };
+            data.set('csrf',document.body.dataset.token);
+            data.set('receipt',id);
+            if (!await confirmed()) {
+                const r = await fetch(item.path,{method:'POST',body:data});
+                if (!r.ok) throw Error();
+                if (!await confirmed()) {
+                    show('Не принято · ' + data.get('sn') + '. Проверьте карточку и запчасти. Запись сохранена на телефоне.');
+                    const details = document.createElement('details');
+                    const title = document.createElement('summary');
+                    title.textContent = 'Показать данные';
+                    details.append(title,document.createTextNode([...new URLSearchParams(item.data)].map(([k,v])=>k+' '+v).join(' · ')));
+                    notice.append(details);
+                    return;
+                }
+            }
+            localStorage.removeItem(key);
+            location.assign('/shop?view=queue');
+        } catch {
+            show('Ожидаем подтверждения. Запись осталась на телефоне. Повторим при подключении.');
+        } finally {busy.delete(key);}
+    }
+    for (const form of forms) form.addEventListener('submit',event=>{
+        event.preventDefault();
+        const data = new URLSearchParams(new FormData(form));
+        data.delete('csrf');
+        try {
+            const key = prefix + crypto.randomUUID();
+            localStorage.setItem(key,JSON.stringify({path:form.getAttribute('action'),data:data.toString()}));
+            form.querySelector('[type=submit]').disabled=true;
+            show('Сохранено на телефоне. Отправляем…');
+            send(key);
+        } catch {show('Телефон не сохранил копию. Отправка через сайт…');form.submit();}
+    });
+    function retry() {
+        try {for (const key of Object.keys(localStorage)) if(key.startsWith(prefix)) send(key);} catch {}
+    }
+    window.addEventListener('online',retry);
+    retry();
+})();

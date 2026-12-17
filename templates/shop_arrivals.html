@@ -1,0 +1,7 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Возвраты с дарксторов</title><link rel="stylesheet" href="/static/css/shop.css?v=3"><link rel="stylesheet" href="/static/css/ui.css?v=1">
+<body class="ui ui-shop"><div class="top"><h1>Возвраты с ДС</h1><a href="/shop?view=queue">В очередь</a></div>
+<p class="card">Последние 50 возвратов по порядку записей в рабочем журнале. Проверьте фактическое поступление. В тестовый план попадут только принятые в тестовой мастерской ремонты.</p>
+{% for i,r in rows %}<article class="card"><strong>{{r[5]}} · ДС {{r[7]}}</strong><p>{{r[2]}} · {{r[3]}} · строка {{i}}</p>
+<form action="/shop/manage" method="post"><input type="hidden" name="action" value="intake"><input type="hidden" name="source" value="{{i}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="value" value="{{r[5]}}"><textarea name="note" required placeholder="Причина поступления"></textarea><button>Принять в тестовую очередь</button></form></article>
+{% else %}<p>Новых возвратов нет.</p>{% endfor %}</body></html>

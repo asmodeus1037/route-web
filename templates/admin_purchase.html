@@ -80,6 +80,7 @@
 <div class="page">
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin">← В админку</a></div>
     <h1>Закупка</h1>
+    {% if shop_needs %}<details class="banner err"><summary>Цех · тестовые запросы на детали ({{shop_needs|length}})</summary>{% for b in shop_needs %}<p>{{b.master}} · {{b.sn}} · {{b.needed_parts}}</p>{% endfor %}</details>{% endif %}
     {% set management_section = 'stock' %}{% include 'management_nav.html' %}
     <p class="lead">VIRUS и JESTON отдельно. Сохранённый заказ копируется поставщику и ложится в лист «Поставка запчастей».</p>
     {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}

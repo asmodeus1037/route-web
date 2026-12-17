@@ -1,0 +1,5 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>История рамы {{sn}}</title><link rel="stylesheet" href="/static/css/shop.css?v=3"><link rel="stylesheet" href="/static/css/ui.css?v=1">
+<body class="ui ui-shop"><div class="top"><h1>Рама {{sn}}</h1><a href="{{url_for('shop.home',view='queue',q=sn)}}">Назад</a></div>
+<p class="card">Рабочие данные · только чтение. В тестовый план не входят. Для событий без времени порядок внутри дня неизвестен.</p>
+{% for date,action,actor,comment,n in events %}<article class="card"><strong>{{date}} · {{action}}</strong><p>{{actor}} · {{comment}}</p><div class="meta">{{'Лог изменений' if action=='Перемещение' else 'История статусов'}} · строка {{n}}</div></article>{% else %}<p>Записей по раме не найдено.</p>{% endfor %}</body></html>
