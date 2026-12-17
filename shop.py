@@ -662,9 +662,16 @@ def manage():
     return go
 
 def needs():
-    if not os.path.exists(shop_file()):return []
-    with shop_lock():
-        return [b for b in load_state()['bikes'] if shop_status(b)=='ОЖИДАЕТ ЗАПЧАСТИ']
+    # Purchases must remain available even if the pilot snapshot is unavailable.
+    # save_state replaces the snapshot atomically, so this reader need not wait.
+    try:
+        with open(shop_file(pilot=True), encoding='utf-8') as stream:
+            return [b for b in json.load(stream)['bikes'] if shop_status(b)=='ОЖИДАЕТ ЗАПЧАСТИ']
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        current_app.logger.warning('Цех: тестовые заявки на детали недоступны')
+        return []
 
 
 def collect_disposals(state):
