@@ -2816,17 +2816,50 @@ def append_shift_sheet(item):
         item.get('closed_count') or 0,
         item.get('saved_at') or '',
     ]]
-    column = sheet.col_values(1)
-    masters = sheet.col_values(2)
-    date_ru = str(item.get('date_ru') or item.get('date') or '').strip()
-    master_name = item.get('master') or ''
-    for index, value in enumerate(column):
-        if index == 0:
+    if not shift_sheet_match(sheet, item):
+        sheet.append_rows(row, table_range='A:J', value_input_option='USER_ENTERED', insert_data_option='INSERT_ROWS')
+        if not shift_sheet_match(sheet, item):
+            raise ValueError('Не найдена запись в ежедневном отчёте после отправки.')
+
+
+def shift_sheet_match(sheet, item, debrief=False):
+    rows = sheet.get('A2:F', value_render_option='UNFORMATTED_VALUE')
+    target = datetime.strptime(item['date'], '%Y-%m-%d')
+    dates = {item['date'], target.strftime('%d.%m.%Y'), (target - datetime(1899, 12, 30)).days}
+    matches = []
+    for index, row in enumerate(rows, 2):
+        if len(row) < (3 if debrief else 2) or str(row[1]).strip() != item['master']:
             continue
-        other = masters[index] if index < len(masters) else ''
-        if str(value).strip() == date_ru and str(other).strip() == master_name:
-            return
-    sheet.append_rows(row, table_range='A:J', value_input_option='USER_ENTERED', insert_data_option='INSERT_ROWS')
+        if row[2 if debrief else 0] in dates:
+            matches.append((index, row))
+    if not matches:
+        return False
+    if len(matches) > 1:
+        raise ValueError(f'{sheet.title}: несколько отчётов за смену, строки {[i for i, _ in matches]}')
+
+    def clock(value):
+        if isinstance(value, (float, int)):
+            minutes = round(value * 1440)
+            return f'{minutes // 60:02d}:{minutes % 60:02d}'
+        match = re.fullmatch(r'(\d{1,2}):(\d{2})(?::00)?', str(value).strip())
+        return f'{int(match[1]):02d}:{match[2]}' if match else '—'
+
+    def distance(value):
+        text = str(value).strip().casefold()
+        if text in ('', 'нет'):
+            return 'нет'
+        return re.sub(r'^0+(?=[0-9])', '', text.replace(',', '.')).removesuffix('.0')
+
+    index, row = matches[0]
+    offset = 3 if debrief else 2
+    start, end, km = (row + ['', '', ''])[offset:offset+3]
+    actual = (clock(start), clock(end), distance(km))
+    expected = (item['start'], item['end'], distance(item.get('mileage', '')))
+    if actual != expected:
+        raise ValueError(f'{sheet.title}, строка {index}. В таблице {actual[0]}–{actual[1]}, пробег {actual[2]}. '
+                         f'В отчёте мастера {expected[0]}–{expected[1]}, пробег {expected[2]}.')
+    return True
+
 
 DEBRIEF_BOOK_ID = '1vjaKs_0hE5A2N2fqaYJ2fbh89ASTsyXPioQSd8hOmKY'
 
@@ -2873,29 +2906,15 @@ def append_shift_debrief(item):
         status_text,
         item.get('comment') or '',
     ]
-    names = sheet.col_values(2)
-    dates = sheet.col_values(3)
-    master_name = item.get('master') or ''
-    date_ru = item.get('date_ru') or ''
-    for index, value in enumerate(names):
-        if index == 0:
-            continue
-        day = dates[index] if index < len(dates) else ''
-        if str(value).strip() == master_name and str(day).strip() == str(date_ru).strip():
-            return
-    start = None
-    for index, value in enumerate(names, start=1):
-        if index > 1 and not str(value or '').strip():
-            start = index
-            break
-    if start is None:
-        start = max(len(names), 1) + 1
-        if start > sheet.row_count:
-            sheet.add_rows(start - sheet.row_count)
-    try:
-        sheet.update(values=[row], range_name=f'A{start}:I{start}', value_input_option='USER_ENTERED')
-    except TypeError:
-        sheet.update(f'A{start}:I{start}', [row], value_input_option='USER_ENTERED')
+    if shift_sheet_match(sheet, item, debrief=True):
+        return
+    existing = sheet.get('A2:I')
+    start = next((i for i, cells in enumerate(existing, 2) if not any(cells)), len(existing) + 2)
+    if start > sheet.row_count:
+        sheet.add_rows(start - sheet.row_count)
+    sheet.update(values=[row], range_name=f'A{start}:I{start}', value_input_option='USER_ENTERED')
+    if not shift_sheet_match(sheet, item, debrief=True):
+        raise ValueError('Не найдена запись в дебрифах после отправки.')
     try:
         current = sheet.get(f'J{start}:J{start}', value_render_option='FORMULA')
         if current and current[0] and str(current[0][0]).startswith('='):
@@ -7609,11 +7628,13 @@ def deliver_shift_report(name, item):
         db_ok = db.save_shift_report(item)
     except Exception as exc:
         logger.warning(f'Отчёт в базу: {exc}')
+    sheet_error = ''
     sheet_ok = True
     try:
         append_shift_sheet(item)
     except Exception as exc:
         sheet_ok = False
+        sheet_error = str(exc)
         logger.warning(f'Отчёт в таблицу: {exc}')
     debrief_ok = True
     debrief_error = ''
@@ -7637,7 +7658,7 @@ def deliver_shift_report(name, item):
     elif not db_ok:
         note = 'Отчёт принят и записан в таблицу.'
     if not sheet_ok or not debrief_ok:
-        remember_pending_shift(item, sheet_ok, debrief_ok, debrief_error)
+        remember_pending_shift(item, sheet_ok, debrief_ok, debrief_error or sheet_error)
     else:
         drop_pending_shift(item)
     return jsonify({'success': True, 'message': note or 'Отчёт сохранён', 'next': url_for('master_overview', name=name)})

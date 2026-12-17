@@ -84,7 +84,10 @@
     <p class="lead">VIRUS и JESTON отдельно. Сохранённый заказ копируется поставщику и ложится в лист «Поставка запчастей».</p>
     {% if notice %}<div class="banner ok">{{ notice }}</div>{% endif %}
     {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
-    <div class="tabs" id="tabs"></div>
+    <div class="tabs">
+        <div id="tabs" style="display:contents"></div>
+        <a class="refresh" href="{{ url_for('admin_purchase_ozon') }}" style="background:#005bff;color:white;text-decoration:none">Озон</a>
+    </div>
     <form method="post" action="/admin/purchase/refresh" style="margin:-4px 0 12px; display:flex; gap:8px; flex-wrap:wrap;">
         <button class="refresh" type="submit">Обновить цены и наличие</button>
         <a class="refresh" href="/admin/purchase/orders" style="text-decoration:none; color:inherit;">История заказов</a>
@@ -169,7 +172,7 @@ function renderTabs() {
     catalogs.forEach(function(item) {
         html += '<button type="button" class="' + (item.id === active ? 'on' : '') + '" onclick="pickCatalog(\'' + item.id + '\')">' + esc(item.title) + '</button>';
     });
-    document.getElementById('tabs').innerHTML = html + '<a class="refresh" style="color:inherit;text-decoration:none" href="{{ url_for("admin_purchase_ozon") }}">Озон</a>';
+    document.getElementById('tabs').innerHTML = html;
 }
 function pickCatalog(id) {
     active = id;

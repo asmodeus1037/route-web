@@ -8,6 +8,7 @@ from field_stats import report_time
 MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август',
           'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь')
 FIELD_TEAM = {
+    'кочемазов даниил': ('Кочемазов Даниил', ('даниил', 'даниил кочемазов')),
     'демин алексей': ('Демин Алексей', ('алексей',)),
     'червяков иван': ('Червяков Иван', ('иван',)),
     'чебан сергей': ('Чебан Сергей', ('сергей',)),
@@ -51,7 +52,7 @@ def schedule_reports(reports, local_reports, month, accounts=None):
         stamp = report_time(report.get('date'))
         key = aliases.get(person_key(report.get('master')))
         if stamp and stamp.date().replace(day=1) == month and key:
-            confirmed[(key, stamp.date())] = report
+            confirmed.setdefault((key, stamp.date()), report)
     return confirmed
 
 

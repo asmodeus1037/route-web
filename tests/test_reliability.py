@@ -215,6 +215,22 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(a.load_trunks()['_zel_dirty'],{'Камера':5})
         self.assertEqual(a.load_zelenograd()['Обод'],4)
 
+    def test_daniil_is_field_master_with_verified_report(self):
+        from field_schedule import field_calendar
+        day = datetime(2026, 12, 16).date()
+        schedule = [['ФИО'] + [f'{n}.12' for n in range(1, 32)], ['Кочемазов Даниил'] + ['1'] * 31]
+        reports = [('16.12.2026', 'Даниил', '10:00', '20:00')]
+        _, people = field_calendar(schedule, reports, [], day.replace(day=1), day, team='field')
+        self.assertEqual(people[0]['days'][15]['state'], 'report')
+        sheet = Mock(title='Дебрифы мастеров')
+        item = dict(date='2026-12-16', master='Даниил', start='10:00', end='20:00', mileage='112')
+        sheet.get.return_value = [['', 'Иван', 46372, 10/24, 20/24, 82],
+                                  ['', 'Даниил', 46372, 11/24, 21/24, 120]]
+        with self.assertRaisesRegex(ValueError, 'строка 3'):
+            self.site.shift_sheet_match(sheet, item, debrief=True)
+        sheet.get.return_value[1][3:] = [10/24, 20/24, 112]
+        self.assertTrue(self.site.shift_sheet_match(sheet, item, debrief=True))
+
     def test_load_without_supplier_selection(self):
         a = self.site
         self.stack.enter_context(patch.object(a, 'guard_shift', return_value=None))
