@@ -7991,18 +7991,13 @@ def master_trunk(name):
                     error = 'Эта выдача уже сохранена с другими позициями.'
                 elif token not in receipts:
                     stock = warehouse_in(data) if source == 'zelenograd' else {}
-                    allocations = {}
-                    for part_name, qty in counts.items():
-                        if source == 'zelenograd' and int(stock.get(part_name) or 0) < qty:
-                            error = f'В Зеленограде недостаточно детали «{part_name}»'
-                            break
-                        if source == 'ceh':
-                            article = request.form.get('article_' + part_name, '')
-                            candidates = {entry['key']:entry for entry in workshop_stock(data) if entry['qty'] > 0}
-                            if article not in candidates or candidates[article]['qty'] < qty + allocations.get(article,0):
-                                error = f'Выберите артикул с достаточным остатком для «{part_name}»'
+                    if source == 'zelenograd':
+                        for part_name, qty in counts.items():
+                            if int(stock.get(part_name) or 0) < qty:
+                                error = f'В Зеленограде недостаточно детали «{part_name}»'
                                 break
-                            allocations[article] = allocations.get(article, 0) + qty
+                    else:
+                        issue_workshop_parts(data, name, counts, token)
                     if not error:
                         bag = data.setdefault(name, {})
                         for part_name, qty in counts.items():
@@ -8012,9 +8007,6 @@ def master_trunk(name):
                             bag[part_name] = int(bag.get(part_name) or 0) + qty
                             action = 'Взял со склада Зеленоград' if source == 'zelenograd' else 'Взял'
                             record_stock_move(data, token + ':' + part_name, name, action, part_name, qty, token)
-                        used = data.setdefault('_workshop_issued', {})
-                        for article, qty in allocations.items():
-                            used[article] = used.get(article, 0) + qty
                         receipts[token] = receipt
                         save_trunks(data)
             if not error:
@@ -8044,7 +8036,6 @@ def master_trunk(name):
         error=error,
         notice=notice or ('Багажник пополнен' if request.args.get('loaded') else '') or ('Запчасть передана' if request.args.get('transferred') == '1' else ''),
         transfer_id=secrets.token_hex(16), load_id=secrets.token_hex(16),
-        warehouse_articles=workshop_stock(),
         now=get_msk_now().strftime('%H:%M:%S'),
     )
 
@@ -8265,8 +8256,27 @@ def battery_nfc_demo():
 def admin_zelenograd():
     if session.get('role') != 'admin':
         return redirect(url_for('login_page'))
-    if request.method == 'GET' and request.args.get('warehouse') == 'ceh':
-        return render_template('admin_zelenograd.html', warehouse='ceh', rows=workshop_stock())
+    if request.args.get('warehouse') == 'ceh':
+        error = ''
+        with data_file_lock('trunks'), _trunk_lock:
+            data = load_trunks()
+            rows = workshop_stock(data)
+            pending = data.get('_unmatched_issues', {})
+            if request.method == 'POST':
+                if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+                    return 'Обновите страницу', 403
+                issue_id = request.form.get('issue')
+                issue = pending.get(issue_id)
+                key = request.form.get('article')
+                if issue and any(row['key'] == key and row['qty'] >= issue['qty'] for row in rows):
+                    used = data.setdefault('_workshop_issued', {})
+                    used[key] = used.get(key, 0) + issue['qty']
+                    del pending[issue_id]
+                    save_trunks(data)
+                    return redirect(url_for('admin_zelenograd', warehouse='ceh'), code=303)
+                error = 'Выдача уже учтена или остатка по этому артикулу недостаточно.'
+        return render_template('admin_zelenograd.html', warehouse='ceh', rows=rows,
+                               pending=pending, csrf=csrf_token(), error=error)
     parts_now()
     notice = ''
     error = ''
@@ -8514,6 +8524,25 @@ def save_purchase_orders(orders):
     with open(PURCHASE_ORDERS + '.pending', 'a', encoding='utf-8'):
         pass
     os.replace(temporary, PURCHASE_ORDERS)
+
+
+def issue_workshop_parts(data, master, counts, token):
+    available = {}
+    for row in workshop_stock(data):
+        if row['qty'] > 0:
+            available.setdefault(row['name'].strip().casefold(), []).append(row)
+    issued = data.setdefault('_workshop_issued', {})
+    for part, qty in counts.items():
+        matches = available.get(part.strip().casefold(), [])
+        if len(matches) == 1 and matches[0]['qty'] >= qty:
+            row = matches[0]
+            row['qty'] -= qty
+            issued[row['key']] = issued.get(row['key'], 0) + qty
+        else:
+            data.setdefault('_unmatched_issues', {})[token + ':' + part] = {
+                'master': master, 'part': part, 'qty': qty,
+                'date': get_msk_now().strftime('%d.%m.%Y %H:%M'),
+            }
 
 
 def workshop_stock(trunks=None):

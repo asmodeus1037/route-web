@@ -46,6 +46,26 @@
     </nav>
     {% if warehouse == 'ceh' %}
     <h2>Цех-склад</h2>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    {% if pending %}
+    <h3>Выдано в багажники, ожидает списания · {{ pending|length }}</h3>
+    {% for issue_id, issue in pending.items() %}
+    <details style="padding:12px;background:white;margin-bottom:8px">
+        <summary>{{ issue.part }} · {{ issue.qty }} шт · {{ issue.master }} · {{ issue.date }}</summary>
+        <form method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="issue" value="{{ issue_id }}">
+            <select name="article" required style="max-width:100%;padding:10px">
+                <option value="">Выберите позицию для списания</option>
+                {% for row in rows if row.qty >= issue.qty %}
+                <option value="{{ row.key }}">{{ row.name }} · {{ row.supplier }} · {{ row.article }} · {{ row.qty }} шт</option>
+                {% endfor %}
+            </select>
+            <button type="submit">Списать со склада</button>
+        </form>
+    </details>
+    {% endfor %}
+    {% endif %}
     <p class="lead">Остатки по принятым закупкам. <a href="{{ url_for('admin_purchase_orders') }}">История заказов</a></p>
     <section class="card">
         {% for row in rows %}

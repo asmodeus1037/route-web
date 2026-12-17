@@ -215,6 +215,25 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(a.load_trunks()['_zel_dirty'],{'Камера':5})
         self.assertEqual(a.load_zelenograd()['Обод'],4)
 
+    def test_load_without_supplier_selection(self):
+        a = self.site
+        self.stack.enter_context(patch.object(a, 'guard_shift', return_value=None))
+        self.stack.enter_context(patch.object(a, 'drain_trunk_moves'))
+        self.stack.enter_context(patch.object(a, 'workshop_consumption', return_value=[]))
+        a.save_purchase_orders([{'supplier_id':'s','workshop_receipt':[{'article':'X','name':'Камера','qty':3}]}])
+        for token in ['a', 'a', 'b']:
+            form = dict(part='Камера', take='Камера', qty='2', source='ceh', load_id=token*32)
+            with a.app.test_request_context(method='POST', data=form):
+                session.update(authenticated=True, master_name='Иван')
+                self.assertEqual(a.master_trunk('Иван').status_code, 303)
+        data = a.load_trunks()
+        self.assertEqual(data['Иван']['Камера'], 4)
+        self.assertEqual(a.workshop_stock()[0]['qty'], 1)
+        self.assertEqual(len(data['_unmatched_issues']), 1)
+        with a.app.test_request_context('/admin/zelenograd?warehouse=ceh'):
+            session.update(authenticated=True, role='admin')
+            self.assertIn('ожидает списания', a.admin_zelenograd())
+
     def test_workshop_counts_article_issues_and_service_consumption(self):
         a = self.site
         a.save_purchase_orders([{'supplier_id':'s','workshop_receipt':[{'article':'X','name':'Камера','qty':9}]}])

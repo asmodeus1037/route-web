@@ -50,7 +50,9 @@
             font-weight: 700;
         }
         body[data-page="trunk"] .part-chip {
-            grid-template-columns: 1fr auto;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            overflow-wrap: anywhere;
             background: #f8fafc;
             border-radius: 12px;
             padding: 8px 10px;
@@ -67,6 +69,7 @@
             border: 0;
             border-radius: 10px;
             background: #e2e8f0;
+            color: #152a42;
             font-size: 22px;
             font-weight: 800;
         }
@@ -115,7 +118,7 @@
     <form class="trunk-card" id="loadForm" method="post">
         <input type="hidden" name="load_id" value="{{ load_id }}">
         <strong>Взять со склада</strong>
-        <p class="muted">Выберите склад. Для выдачи из цеха укажите артикул поставщика.</p>
+        <p class="muted">Выберите склад, запчасть и количество.</p>
         <label class="stock"><span><input type="radio" name="source" value="ceh" required> Цех-Склад</span></label>
         <label class="stock"><span><input type="radio" name="source" value="zelenograd"> Склад Зеленоград</span></label>
         {% if zelenograd %}
@@ -165,14 +168,6 @@
             submit.disabled = true;
         });
         var catalog = {{ parts|map(attribute='name')|list|tojson }};
-        var articles = {{ warehouse_articles|tojson }};
-        function toggleArticles() {
-            var ceh = document.querySelector('[name="source"]:checked')?.value === 'ceh';
-            document.querySelectorAll('#chosen select').forEach(function(select) {
-                select.hidden = !ceh; select.disabled = !ceh; select.required = ceh;
-            });
-        }
-        document.querySelectorAll('[name="source"]').forEach(function(radio) { radio.addEventListener('change', toggleArticles); });
         var picker = document.getElementById('picker');
         var chosen = document.getElementById('chosen');
         picker.innerHTML = '<div class="part-field"><input class="part-query" type="text" placeholder="Например: камера" autocomplete="off" enterkeyhint="search"></div>';
@@ -195,7 +190,7 @@
             suggest.querySelectorAll('button').forEach(function(button) {
                 button.addEventListener('click', function() {
                     var partName = button.textContent;
-                    if (chosen.querySelector('[data-name="' + partName.replace(/"/g, '') + '"]')) {
+                    if (Array.from(chosen.children).some(item => item.dataset.name === partName)) {
                         input.value = '';
                         suggest.innerHTML = '';
                         return;
@@ -203,7 +198,7 @@
                     var row = document.createElement('div');
                     row.className = 'part-chip';
                     row.setAttribute('data-name', partName);
-                    row.innerHTML = '<span></span><div class="qty"><button type="button" data-step="-1">−</button><input type="number" min="1" value="1"><button type="button" data-step="1">+</button></div><button type="button" class="drop">убрать</button>';
+                    row.innerHTML = '<span></span><div class="qty"><button type="button" data-step="-1">−</button><input type="number" min="1" required name="qty" value="1"><button type="button" data-step="1">+</button></div><button type="button" class="drop">убрать</button>';
                     row.querySelector('span').textContent = partName;
                     row.querySelector('.drop').addEventListener('click', function() { row.remove(); });
                     row.querySelectorAll('[data-step]').forEach(function(step) {
@@ -213,16 +208,14 @@
                             field.value = next < 1 ? 1 : next;
                         });
                     });
-                    var select = document.createElement('select');
-                    select.name = 'article_' + partName;
-                    select.setAttribute('aria-label', 'Артикул для ' + partName);
-                    select.add(new Option('Выберите позицию цех-склада', ''));
-                    articles.filter(function(a) { return a.qty > 0; }).forEach(function(a) {
-                        select.add(new Option(a.article + ' · ' + a.name + ' · ' + a.qty + ' шт.', a.key));
+                    ['take', 'part'].forEach(function(field) {
+                        var hidden = document.createElement('input');
+                        hidden.type = 'hidden';
+                        hidden.name = field;
+                        hidden.value = partName;
+                        row.appendChild(hidden);
                     });
-                    row.appendChild(select);
                     chosen.appendChild(row);
-                    toggleArticles();
                     input.value = '';
                     suggest.innerHTML = '';
                     input.focus();
@@ -230,30 +223,39 @@
             });
         }
         input.addEventListener('input', showMatches);
-        input.addEventListener('keyup', showMatches);
+        function chooseTypedPart() {
+            var hits = Array.from(suggest.querySelectorAll('button'));
+            var match = hits.find(button => key(button.textContent) === key(input.value.trim()));
+            if (match || hits.length === 1) (match || hits[0]).click();
+        }
+        input.addEventListener('keydown', function(event) {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            chooseTypedPart();
+        });
+        window.addEventListener('pageshow', function(event) {
+            if (event.persisted) location.reload();
+        });
         document.getElementById('loadForm').addEventListener('submit', function(event) {
+            if (input.value.trim()) chooseTypedPart();
+            if (input.value.trim()) {
+                event.preventDefault();
+                alert('Уточните название запчасти или выберите её из списка');
+                input.focus();
+                return;
+            }
             var rows = chosen.querySelectorAll('.part-chip');
             if (!rows.length) {
                 event.preventDefault();
                 alert('Сначала выберите запчасть из списка');
                 return;
             }
-            rows.forEach(function(row) {
-                var name = row.getAttribute('data-name');
-                var qty = row.querySelector('input').value || '1';
-                ['take', 'part'].forEach(function(field, index) {
-                    var hidden = document.createElement('input');
-                    hidden.type = 'hidden';
-                    hidden.name = index === 0 ? 'take' : 'part';
-                    hidden.value = name;
-                    event.target.appendChild(hidden);
-                });
-                var amount = document.createElement('input');
-                amount.type = 'hidden';
-                amount.name = 'qty';
-                amount.value = qty;
-                event.target.appendChild(amount);
-            });
+            var submit = event.target.querySelector('.load-btn');
+            if (submit.disabled) {
+                event.preventDefault();
+                return;
+            }
+            submit.disabled = true;
         });
     </script>
 </body>
