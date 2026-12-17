@@ -282,12 +282,16 @@ def home():
     query = (request.args.get('q') or '').strip()
     bikes = []
     counts = {}
+    mine=0
     for bike in state.get('bikes') or []:
         status = shop_status(bike)
         owned = status not in AVAILABLE and owns_bike(bike)
-        if not can_review and status not in AVAILABLE and (not owned or status == 'СВОБОДЕН'):
+        if owned and status=='РЕМОНТ':mine+=1
+        if not can_review and status not in AVAILABLE and (not owned or status in ('СВОБОДЕН','НА ДС')):
             continue
         counts[status] = counts.get(status, 0) + 1
+        if not can_review and view=='queue' and not query and status not in AVAILABLE:continue
+        if not can_review and view=='mine' and status!='РЕМОНТ':continue
         if can_review and view == 'review' and status != 'НА ПРОВЕРКУ':
             continue
         if view in ('mine','parts','redo','active') and not {
@@ -313,7 +317,7 @@ def home():
     if totals:
         import calendar
         totals['forecast']=round(totals['approved']*calendar.monthrange(now.year,now.month)[1]/now.day)
-    return render_template('shop.html',cases=cases, pending=sum(not c.get('decision') for c in cases),
+    return render_template('shop.html',mine=mine,snapshot=state.get('registry_snapshot'),cases=cases, pending=sum(not c.get('decision') for c in cases),
                            backup_day=state.get('backup_day'),sync_error=state.get('sync_error'),unsynced=len(pending_events(state)),
                            account=session.get('account_id') or session['master_login'],
                            month=datetime.now(MSK).strftime('%Y-%m'), bikes=bikes, counts=counts, history=history, parts=workshop_parts(),
@@ -348,7 +352,7 @@ def take():
             add_event(state, bike, 'РЕМОНТ', name)
             bike.pop('rework_pending', None)
             save_state(state)
-    return redirect(url_for('shop.home', view='queue'))
+    return redirect(url_for('shop.home', view='mine',q=bike['sn']) if bike else url_for('shop.home',view='queue'))
 
 
 @shop_bp.route('/shop/finish', methods=['POST'])
@@ -534,7 +538,13 @@ def start_sync(app):
     if not _worker_lock.acquire(False):return
     def run():
         with app.app_context():
+            seeded=False
             while True:
+                if not seeded:
+                    try:
+                        seed_pilot()
+                        seeded=True
+                    except Exception:app.logger.exception('Цех: загрузка тестового реестра')
                 try:sync_once()
                 except Exception:app.logger.exception('Цех: очередь')
                 time.sleep(30)
@@ -604,7 +614,7 @@ def manage():
                     for r in rows:
                         if len(r)>=3 and r[0]==b['sn']:r[2]=b['iot']
             found=[r for r in rows if len(r)>=6 and normalize(value) and normalize(value) in (normalize(r[0]),normalize(r[2]))]
-            if len(found)!=1 or found[0][5].strip().lower()!='активный' or not note:
+            if len(found)!=1 or found[0][5].strip().lower()!='активный' or (len(found[0])>8 and found[0][8]=='УТИЛИЗАЦИЯ') or not note:
                 flash('Нужны одна активная рама или IoT и причина поступления.')
                 return go
             sn,gos,iot,kind,company=found[0][:5]
@@ -740,3 +750,37 @@ def arrivals():
         flash('Не удалось получить журнал перемещений.')
         return redirect(url_for('shop.home',view='queue'))
     return render_template('shop_arrivals.html',rows=sorted(matches,reverse=True)[:50],csrf=session['shop_csrf'])
+
+def import_snapshot(state,rows):
+    if state.get('registry_snapshot'):return
+    if not rows or rows[0][12:16]!=['Причина вывоза','Мастер ремонта','Выполненные работы','Дата изменения']:
+        raise ValueError('Не найдены поля тестового реестра')
+    seen=set()
+    additions=[]
+    for row in rows[1:]:
+        if not row or not row[0]:continue
+        sn,gos,iot,kind,company,account,location,ds,status,_,_,_,reason,master,work,changed=(row+['']*16)[:16]
+        key=sn.strip().upper()
+        if key in seen:raise ValueError('Повтор номера рамы')
+        seen.add(key)
+        if account!='Активный' or location!='Свободен' or status not in STATUSES:continue
+        if find_bike(state,sn):continue
+        additions.append(dict(sn=sn,gos=gos,iot=iot,kind=kind,company=company,status=status,reason=reason,
+            master=master,info=work,updated=changed,attempt=int(status=='НА ПРОВЕРКУ'),
+            repair_id=secrets.token_hex(12),snapshot=True))
+    if not additions:raise ValueError('Пустой снимок')
+    state['bikes']=[b for b in state['bikes'] if b['sn'] not in ('TEST-001','TEST-002') or b.get('revision')]
+    state['bikes'].extend(additions)
+    state['registry_snapshot']=now_text()
+
+
+def seed_pilot():
+    if not current_app.config.get('SHOP_PILOT'):return
+    with shop_lock():
+        if load_state().get('registry_snapshot'):return
+    rows=current_app.config['SHOP_REGISTRY']()
+    with shop_lock():
+        state=load_state()
+        if state.get('registry_snapshot'):return
+        import_snapshot(state,rows)
+        save_state(state,sync=False)

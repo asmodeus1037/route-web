@@ -1,0 +1,48 @@
+body.ui-shop {box-sizing:border-box}
+.ui-shop *, .ui-shop *::before,.ui-shop *::after{box-sizing:border-box;min-width:0}
+body.ui-shop.phone{max-width:620px;padding:0 14px calc(105px + env(safe-area-inset-bottom));background:#f1f4f8;font-family:system-ui,-apple-system,sans-serif}
+.phone-head{background:linear-gradient(125deg,#101d32,#173961);color:white;margin:0 -14px 14px;padding:calc(10px + env(safe-area-inset-top)) 18px 20px;border-radius:0 0 25px 25px}
+.identity,.section-title,.fast,.bike-title,.numbers{display:flex;align-items:center;gap:10px}
+.identity img{width:93px;height:36px;object-fit:contain;filter:brightness(0) invert(1)}
+.identity span{font-size:11px;font-weight:700;color:#ffdd99;background:#ffffff16;padding:4px 9px;border-radius:30px}
+.identity a{margin-left:auto;color:#dfeafa;font-size:14px;text-decoration:none;padding:12px 0 12px 16px}
+.section-title{justify-content:space-between;margin-top:12px;overflow-wrap:anywhere}
+.section-title small{color:#c3d6ed;font-size:14px}
+.section-title h1{font-size:clamp(23px,6.7vw,31px);letter-spacing:-.7px;line-height:1.2;margin:4px 0 0;color:white}
+.section-title>b{font-size:32px;color:#75efcf;letter-spacing:-1px;flex-shrink:0}
+.fast{margin-top:16px}
+.fast a{flex:1;display:flex;align-items:center;justify-content:space-between;text-decoration:none;color:#f5fbff;font-size:13px;font-weight:550;border:1px solid #ffffff24;background:#ffffff0d;border-radius:13px;padding:11px 12px;min-height:46px}
+.fast strong{font-size:17px}
+.phone-nav{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(100%,620px);background:white;z-index:5;border-top:1px solid #dfe6ee;box-shadow:0 -5px 25px #142c4910;padding:7px 3px calc(8px + env(safe-area-inset-bottom));border-radius:20px 20px 0 0}
+.phone-nav a{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;min-height:55px;color:#51657c;font-weight:600;font-size:clamp(10px,2.7vw,13px);text-decoration:none;border-radius:13px}
+.phone-nav a[aria-current]{background:#e8f1ff;color:#1152ce}
+.phone-nav svg{width:23px;height:23px}
+.ui-shop.phone .search{padding:0;margin:0 0 14px;gap:7px}
+.ui-shop .search input,.ui-shop .search button{min-height:48px;font-size:16px;border-radius:14px}
+.ui-shop.phone .card{padding:16px;border:1px solid #dee5ee;border-radius:20px;box-shadow:0 3px 8px #18355306;margin:0 0 12px}
+.phone .bike-title{justify-content:space-between;flex-wrap:wrap}
+.phone .bike-title h2{margin:0;letter-spacing:-.5px;font-size:24px;color:#12233e}
+.bike-title span{font-size:13px;background:#edf3fa;color:#345373;font-weight:650;padding:5px 10px;border-radius:9px}
+.phone .badge{font-size:11px;letter-spacing:.3px}
+.phone .badge.wait{display:none}
+.numbers{margin:11px 0;flex-wrap:wrap;justify-content:space-between;gap:8px;color:#586b83;font-size:12px}
+.numbers b{display:block;color:#193450;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.phone p.note{padding:11px 12px;border-radius:12px;background:#f2f6fb;line-height:1.5;white-space:pre-line}
+.ui-shop.phone .bike-card form{margin:14px 0 0}
+.ui-shop.phone button,.ui-shop.phone summary{min-height:46px;font-size:15px;touch-action:manipulation}
+.ui-shop.phone button.wide{background:#155bdc;color:white;border:0;border-radius:13px;font-size:16px;min-height:50px}
+.phone form[action="/shop/finish"] button.wide{background:#08775e}
+.ui-shop.phone :is(input:not([type=checkbox]),textarea,select){font-size:16px;border-radius:12px;padding:12px;width:100%;border:1px solid #ced9e7}
+.phone label.note{display:flex;align-items:center;gap:10px;min-height:46px;font-size:16px}
+.phone input[type=checkbox]{width:22px;height:22px;accent-color:#1455c9}
+.ui-shop .part-choice{display:grid;grid-template-columns:46px minmax(50px,1fr) 46px 46px;width:100%;gap:6px;padding:9px;border-radius:12px}
+.ui-shop .part-choice>:first-child,.ui-shop .part-choice select{grid-column:1/-1;overflow-wrap:anywhere}
+.ui-shop .part-choice button{min-height:46px;font-size:21px;color:#164eae}
+.ui-shop .part-choice input{width:100%;text-align:center;padding:4px}
+.ui-shop .part-results button{overflow-wrap:anywhere;white-space:normal;max-width:100%;border-radius:12px;padding:9px}
+.phone summary,.reset-filter{display:block;padding:13px 0;color:#1553ae;font-size:14px}
+.phone details+details{border-top:1px solid #edf1f7}
+.phone .bike-card p:not(.note){font-size:14px;margin:6px 0}
+.phone .wait-dialog{width:min(440px,calc(100vw - 24px));padding:18px}
+.phone progress{width:100%;height:13px;accent-color:#08775e}
+@media(max-width:480px){.supervisor .shop-tabs a{min-height:44px;display:flex;align-items:center}.supervisor .counts{flex-wrap:wrap}.ui-shop .row{flex-wrap:wrap}.ui-shop .row form{flex-basis:100%}}

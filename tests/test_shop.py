@@ -145,3 +145,19 @@ class Workshop(unittest.TestCase):
             self.post(action='intake',value='FRAME',note='камера',source='1')
             self.assertEqual(len(self.shop.load_state()['history']),1)
             self.assertEqual(self.c.get('/shop/source?sn=FRAME').status_code,200)
+
+    def test_mobile_snapshot(self):
+        from management import REGISTRY_HEADERS
+        rows=[list(REGISTRY_HEADERS)+['Причина вывоза','Мастер ремонта','Выполненные работы','Дата изменения']]
+        for sn,account,status in [('A','Активный','ОЖИДАЕТ РЕМОНТА'),('B','ГАИ','ОЖИДАЕТ РЕМОНТА'),
+                                  ('C','Активный','НА ПРОВЕРКУ'),('D','Активный','УТИЛИЗАЦИЯ')]:
+            rows.append([sn,'','25-0001','Монстр','Vanta',account,'Свободен','',status])
+        with patch.dict(self.shop.current_app.config,SHOP_REGISTRY=lambda:rows):
+            self.shop.seed_pilot()
+            self.assertEqual([b['sn'] for b in self.shop.load_state()['bikes']],['A','C'])
+            self.login('shop')
+            self.assertIn(b'phone-nav',self.c.get('/shop').data)
+            self.c.post('/shop/take',data=dict(sn='A',revision=0,csrf='ok'))
+            self.shop.seed_pilot()
+            self.assertIn(b'/shop/finish',self.c.get('/shop?view=mine').data)
+            self.assertEqual(len(self.shop.load_state()['history']),1)

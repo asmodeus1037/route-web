@@ -102,7 +102,7 @@ document.querySelectorAll('[data-open-parts]').forEach((button) => {
     const notice = document.createElement('p');
     notice.className = 'card';
     notice.hidden = true;
-    document.querySelector('.top').after(notice);
+    document.querySelector('.top,.phone-head').after(notice);
     function show(text) {
         notice.hidden = false;
         notice.textContent = text;

@@ -6015,7 +6015,7 @@ def management_registry_values():
 
 app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
 app.config['SHOP_CLIENT'] = get_gspread_client
-app.config['SHOP_REGISTRY'] = lambda: get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI').get_worksheet_by_id(0).get('A1:L')
+app.config['SHOP_REGISTRY'] = lambda: get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI').get_worksheet_by_id(1777563928).get('A1:P')
 
 
 app.config['MANAGEMENT_CONFIGURED_ACCOUNTS'] = configured_accounts
