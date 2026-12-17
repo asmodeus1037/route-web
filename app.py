@@ -8506,13 +8506,44 @@ def admin_purchase_ozon():
         if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
             return 'Обновите страницу и повторите действие.', 403
         try:
-            ozon_links.catalog(path, request.form)
+            if request.form.get('action') == 'preview':
+                try:
+                    return jsonify(ozon_links.preview(request.form.get('url', '').strip()))
+                except (requests.RequestException, ValueError):
+                    return jsonify({})
+            ozon_links.catalog(path, request.form, session.get('master_name') or 'Админ',
+                               get_msk_now().strftime('%d.%m.%Y %H:%M'))
         except ValueError as exc:
             error = str(exc)
         else:
-            return redirect(url_for('admin_purchase_ozon'), code=303)
-    return render_template('admin_purchase_ozon.html', categories=ozon_links.catalog(path),
+            return redirect(url_for('admin_purchase_ozon', view=request.form.get('view', 'all')), code=303)
+    categories, orders = ozon_links.catalog(path)
+    products = [item for category in categories for item in category['products']]
+    products.sort(key=lambda item: not item['favorite'])
+    return render_template('admin_purchase_ozon.html', categories=categories, products=products, orders=orders,
+                           count=len(orders) + sum(bool(item['entry']) for item in products),
                            csrf=csrf_token(), error=error), 400 if error else 200
+
+
+@app.route('/master/<name>/supplies', methods=['GET', 'POST'])
+@login_required
+def master_supplies(name):
+    if session.get('role') != 'master' or session.get('master_name') != name:
+        abort(403)
+    path = get_cache_path('ozon-links.sqlite3')
+    error = ''
+    if request.method == 'POST':
+        if not secrets.compare_digest(csrf_token().encode(), request.form.get('csrf', '').encode()):
+            abort(403)
+        try:
+            ozon_links.catalog(path, request.form, name, get_msk_now().strftime('%d.%m.%Y %H:%M'), master=True)
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            return redirect(url_for('master_supplies', name=name, sent=1), code=303)
+    return render_template('master_supplies.html', name=name, error=error, csrf=csrf_token(),
+                           token=secrets.token_hex(16), orders=ozon_links.catalog(path, actor=name, master=True))
+
 
 @app.route('/admin/purchase/refresh', methods=['POST'])
 @login_required

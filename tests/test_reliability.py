@@ -77,6 +77,32 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(post('delete_product', id=1).status_code, 303)
         self.assertNotIn('Эмаль', client.get(path).get_data(as_text=True))
 
+    def test_shared_shopping_list(self):
+        a = self.site
+        path = str(self.folder / 'ozon-links.sqlite3')
+        catalog = a.ozon_links.catalog
+        catalog(path, dict(action='category', name='Краски'))
+        catalog(path, dict(action='product', category='1', name='Матовая', url='https://ozon.ru/t/a',
+                           links='https://ozon.ru/t/b'))
+        catalog(path, dict(action='favorite', id='1', value='1'))
+        catalog(path, dict(action='buy', id='1', qty='3'))
+        for _ in range(2):
+            catalog(path, dict(token='a'*32, note='Стяжки 200 мм'), 'Иван', '17.12.2026 10:00', master=True)
+        cats, orders = catalog(path)
+        item = cats[0]['products'][0]
+        self.assertEqual((item['favorite'], item['qty'], item['links']), (1, 3, ['https://ozon.ru/t/b']))
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]['author'], 'Иван')
+        self.assertFalse(catalog(path, actor='Сергей', master=True))
+        with a.app.test_request_context('/admin/purchase/ozon?view=buy'):
+            session.update(authenticated=True, role='admin')
+            self.assertIn('Стяжки 200 мм', a.admin_purchase_ozon()[0])
+        catalog(path, dict(action='done', id=orders[0]['id']))
+        catalog(path, dict(action='done', id=item['entry']))
+        self.assertTrue(catalog(path, actor='Иван', master=True)[0]['done'])
+        self.assertFalse(catalog(path)[1])
+        self.assertIsNone(catalog(path)[0][0]['products'][0]['entry'])
+
     def test_queue_recovers_after_file_loss_preserving_order_and_time(self):
         a = self.site
         for kind in ('assign', 'done'):

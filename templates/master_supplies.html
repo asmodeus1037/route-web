@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заказ расходников</title>
+<link rel="stylesheet" href="/static/css/master.css?v=19">
+<link rel="stylesheet" href="/static/css/ui.css?v=1">
+<style>
+main{padding:18px 12px 110px;max-width:620px;margin:auto}
+article,form{padding:16px;background:white;border-radius:16px;margin:12px 0}
+textarea,form button{box-sizing:border-box;width:100%;font:inherit;font-size:17px;border-radius:12px;padding:12px}
+textarea{margin:12px 0;border:1px solid #bccde3}
+form button{color:white;background:#154fc4;border:none;font-weight:bold}
+article p{white-space:pre-wrap;overflow-wrap:anywhere}
+</style></head>
+<body class="ui ui-field" data-master="{{ name }}" data-page="supplies">
+<main>
+<a href="{{ url_for('master_overview', name=name) }}">← К маршруту</a>
+<h1>Заказ расходников</h1>
+{% if error %}<p role="alert">{{ error }}</p>{% elif request.args.get('sent') %}<p role="status">✓ Заявка отправлена в закупки</p>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="token" value="{{ token }}">
+<label>Что и сколько нужно заказать?
+<textarea name="note" rows="5" required maxlength="1500" placeholder="Например, стяжки 200 мм — 2 упаковки">{{ request.form.get('note','') }}</textarea></label>
+<button>Отправить заявку</button>
+</form>
+{% if orders %}<h2>Мои заявки</h2>{% endif %}
+{% for order in orders %}
+<article><b>{{ 'Куплено' if order.done else 'В списке покупок' }}</b> · {{ order.created }}<p>{{ order.note }}</p></article>
+{% endfor %}
+</main>
+<nav class="dock"></nav>
+<script src="/static/js/master.js?v=31"></script>
+</body></html>

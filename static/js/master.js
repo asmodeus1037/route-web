@@ -91,6 +91,7 @@ function mountMasterChrome() {
     sheet.innerHTML = ''
         + '<a href="' + base + '/stats">Статистика</a>'
         + '<a href="' + base + '/report">Ежедневный отчёт</a>'
+        + '<a href="' + base + '/supplies">Заказ расходников</a>'
         + '<a href="' + base + '/text_plan">План</a>'
         + '<a href="' + base + '/history">История</a>'
         + '<button type="button" class="sheet-out">Выйти</button>';
