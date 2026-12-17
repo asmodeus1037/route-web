@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="/static/css/shop.css?v=3">
     <link rel="stylesheet" href="/static/css/management.css">
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
-<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=1"></head>
+<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=2"></head>
 <body class="ui ui-shop {{'phone' if not can_review else 'supervisor'}}" data-user="{{account}}" data-token="{{csrf}}">
     {% if not can_review %}{% include 'shop_phone.html' %}{% else %}
     <div class="top">
@@ -39,10 +39,22 @@
         {% if role=='admin' %}<a href="/shop?view=cases">Повторы · {{ pending }}</a><a href="/shop?view=movement">Перемещения</a>{% endif %}
         {% if can_review %}<a href="/shop/arrivals">Возвраты с ДС</a>{% endif %}
         {% if can_review and view == 'review' %}
-        <a class="shop-review-link" href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a>
+        <a data-alert="disposal" data-always="yes" class="shop-review-link" href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a>
         {% endif %}
     </nav>{% endif %}
-    {% if view=='cases' and role=='admin' %}
+    {% if can_review %}
+    {% if role=='shop_admin' %}<script defer src="/static/js/shop_alerts.js"></script>{% endif %}
+    <nav class="shop-tabs"><a data-alert="iot" data-always="yes" href="/shop?view=iot">Замены IoT · {{iot_count}}</a><a data-alert="supplies" data-always="yes" href="/shop?view=supplies">Расходники · {{orders|selectattr('status','equalto','Новая')|list|length}}</a></nav>
+    {% elif view in ['queue','parts'] %}<a class="extra-action" href="/shop?view=supplies">＋ Заказ расходников</a>{% endif %}
+    {% if view=='supplies' %}
+    <form class="card request-form" method="post" action="/shop/supplies">
+    <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{order_id}}">
+    <label>Что нужно купить?<textarea name="note" required maxlength="1000" placeholder="Например, чёрные стяжки 200 мм, 2 упаковки"></textarea></label>
+    <button>Отправить в закупки</button></form>
+    {% for o in orders|reverse %}<article class="card"><strong>{{o.status}}</strong><div class="meta">{{o.time}} · {{o.master}}</div><p>{{o.note}}</p>
+    {% if can_review %}<form class="request-form" method="post" action="/shop/supplies"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{o.id}}"><input type="hidden" name="old" value="{{o.status}}">
+    <select name="status" required><option value="">Изменить статус</option><option>Заказано</option><option>Получено</option><option>Отменено</option></select><button>Сохранить</button></form>{% endif %}</article>{% endfor %}
+    {% elif view=='cases' and role=='admin' %}
     {% for c in cases|reverse %}
     <article class="card"><h2>{{c.sn}} · {{c.decision or 'На сверке'}}</h2>
     <p class="note">{{c.reason}}</p>
@@ -55,6 +67,7 @@
     {% else %}<p class="card">Повторных ремонтов пока нет.</p>{% endfor %}
     {% elif view == 'history' %}
     {% if role=='admin' %}<form class="card" method="post" action="/shop/manage">{{fields('plan')}}<input type="hidden" name="month" value="{{month}}"><label>План на {{month}}<input type="number" min="1" max="99999" name="value" required value="{{totals.plan}}"></label><button>Изменить план</button></form>{% endif %}
+    {% if not can_review %}{% include 'shop_progress.html' %}{% else %}
     {% for title, stats in [('Вся мастерская', totals), ('Моя статистика', personal)] %}
     <article class="card">
         <h2>{{ title }}</h2>{% if stats.forecast is defined %}<p>Прогноз по текущему темпу · {{stats.forecast}} за месяц</p>{% endif %}
@@ -79,7 +92,7 @@
     {% else %}
     <p class="card">В этом месяце доработок пока нет.</p>
     {% endfor %}
-    {% endif %}
+    {% endif %}{% endif %}
     {% else %}
     {% if can_review and view in ['queue','movement'] %}
     <details class="card"><summary>+ Принять в тестовую очередь</summary>
@@ -122,12 +135,13 @@
         {% if bike.reason %}<p class="note">Вывоз: {{ bike.reason }}</p>{% endif %}
         {% if bike.info and bike.info!=bike.reason %}<p class="note">{{ bike.info }}</p>{% endif %}
         {% if can_repair and status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ'] %}
+        {% if mine %}<a class="reset-filter" href="/shop?view=mine">Продолжить текущий ремонт →</a>{% else %}
         <form method="post" action="/shop/take">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
             <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <button class="wide" type="submit">Взять в ремонт</button>
-        </form>
+        </form>{% endif %}
         {% endif %}
         {% if can_repair and bike.owned and status in ['РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'] %}
         <form method="post" action="/shop/finish">
@@ -140,7 +154,10 @@
                 <div class="part-results"></div>
                 <div class="part-selected"></div>
             </div>
-            <label class="note"><input type="checkbox" name="no_parts" value="1"> Без запчастей</label>
+            {% if not bike.iot_request and bike.iot_approved_for|default('')!=bike.repair_id %}
+            <div data-iot-fields hidden><label>Новый IoT<input name="iot" disabled placeholder="25-0123" pattern="([0-9]{2}-)?[0-9]{4}"></label>
+            <label>Причина замены<textarea name="iot_reason" disabled maxlength="1000" placeholder="Почему меняете модуль?"></textarea></label></div>{% endif %}
+            <label class="note"><input type="checkbox" name="no_parts"  value="1"> Без запчастей</label>
             <button class="wide" type="submit">Сдать на проверку</button>
         </form>
         {% if status == 'РЕМОНТ' %}
@@ -163,11 +180,17 @@
         <form action="/shop/manage" method="post">{{fields('dispatch',bike)}}<input name="value" placeholder="Номер ДС" required inputmode="numeric"><button>Тестовая отправка на ДС</button></form>
         <details><summary>Вернуть в ремонт без выезда</summary><form action="/shop/manage" method="post">{{fields('intake')}}<input type="hidden" name="value" value="{{bike.sn}}"><input type="hidden" name="reopen" value="{{bike.revision}}"><textarea name="note" required placeholder="Причина"></textarea><button>Открыть со сверкой</button></form></details>{% endif %}
         {% if bike.ds %}<p>На ДС {{bike.ds}}</p>{% endif %}
-        {% if bike.iot_request %}<p>Замена IoT · {{bike.iot}} → {{bike.iot_request}}</p>
+        {% if bike.iot_request %}<p class="request-info"><b>Запрос IoT · {{bike.iot}} → {{bike.iot_request}}</b><br>{{bike.iot_reason or 'Причина не указана'}}<br>{{bike.iot_time}} · {{bike.master}}</p>
         {% if can_review and bike.iot_author!=session.master_login %}{% for a,label in [('accept','Подтвердить IoT'),('reject','Отклонить IoT')] %}
-        <form action="/shop/manage" method="post">{{fields(a,bike)}}<button>{{label}}</button></form>{% endfor %}{% endif %}
-        {% elif bike.owned and status=='РЕМОНТ' %}<details><summary>Заменить IoT</summary><form action="/shop/manage" method="post">{{fields('iot',bike)}}<input required name="value" placeholder="25-0123"><button>Запросить замену</button></form></details>{% endif %}
+        <form class="request-form" action="/shop/manage" method="post">{{fields(a,bike)}}<button class="{{'ghost' if a=='reject' else ''}}">{{label}}</button></form>{% endfor %}{% endif %}
+        {% elif bike.owned and (status in ['РЕМОНТ','ОЖИДАЕТ ЗАПЧАСТИ'] or (status=='НА ПРОВЕРКУ' and bike.iot_rejected_for)) %}
+        {% if bike.iot_rejected_for and bike.iot_rejected_for==bike.repair_id %}<p class="request-info">Замена IoT отклонена. Проверьте номер и отправьте запрос заново.</p>{% endif %}
+        <details class="request-form"><summary>Заменить IoT</summary><form action="/shop/manage" method="post">{{fields('iot',bike)}}<label>Новый номер<input required name="value" pattern="([0-9]{2}-)?[0-9]{4}" placeholder="25-0123"></label><label>Причина замены<textarea required name="note" maxlength="1000" placeholder="Например, модуль не выходит на связь"></textarea></label><button>Запросить замену</button></form></details>
+        {% if status!='НА ПРОВЕРКУ' %}<details class="request-form danger"><summary>Заявка на утилизацию</summary><form method="post" action="/shop/disposal" enctype="multipart/form-data">{{fields('disposal',bike)}}<textarea required name="reason" maxlength="1000" placeholder="Почему велосипед нельзя отремонтировать?"></textarea><label>Фото до 5 МБ<input required type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label><p>До подтверждения утилизировать нельзя.</p><button>Отправить на рассмотрение</button></form></details>{% endif %}
+        {% if mine>1 and status=='РЕМОНТ' %}<form method="post" action="/shop/release">{{fields('release',bike)}}<button class="ghost">Вернуть в очередь</button></form>{% endif %}
+        {% endif %}
         {% if can_review and status == 'НА ПРОВЕРКУ' and not bike.owned and not bike.iot_request %}
+        {% if bike.iot_rejected_for and bike.iot_rejected_for==bike.repair_id %}<p class="request-info">Ожидается исправленный IoT.</p>{% else %}
         <div class="row">
             <form method="post" action="/shop/approve">
                 <input type="hidden" name="sn" value="{{ bike.sn }}">
@@ -176,7 +199,7 @@
                 <select name="grade" required><option value="">Выберите класс</option>{% for n in [1,2,3] %}<option value="{{n}}">{{n}} класс</option>{% endfor %}</select><button class="wide shop-accept" type="submit">Принять</button>
             </form>
         </div>
-        <form method="post" action="/shop/rework">
+        {% endif %}<form method="post" action="/shop/rework">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
             <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -201,6 +224,6 @@
     <script type="application/json" id="warehouse-options">{{ articles|tojson }}</script>
     <script type="application/json" id="non-stock-parts">{{ non_stock|tojson }}</script>
     <script type="application/json" id="workshop-parts">{{ parts|tojson }}</script>
-    <script src="/static/js/shop.js?v=5"></script>
+    <script src="/static/js/shop.js?v=6"></script>
 </body>
 </html>

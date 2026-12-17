@@ -1,0 +1,21 @@
+{% set pct=(personal.approved*100/60)|round|int %}
+{% set team=(totals.approved*100/totals.plan)|round(1) %}
+<article class="card score">
+<div class="score-title"><strong>Мой результат</strong><small>{{month[5:]}} / {{month[:4]}}</small></div>
+<div class="score-grid">
+<div class="ring" style="--pct:{{[100,pct]|min}}%"><div><b>{{personal.approved}}</b><span>из 60</span></div></div>
+<div><strong>{{pct}}%</strong><span>личного ориентира</span><p>{{'Осталось ' ~ (60-personal.approved) if personal.approved<60 else 'Ориентир достигнут'}}</p></div>
+</div>
+<div class="shift-grid"><div><b>{{personal.shifts if personal.shifts is not none else '—'}}</b>Смен по графику</div><div><b>{{('%.1f'|format(personal.approved / personal.shifts))|replace('.',',') if personal.shifts else '—'}}</b>За смену</div></div>
+{% if personal.shifts is none %}<p>Не удалось сопоставить график смен.</p>{% endif %}
+<small>На сверке {{personal.pending}} · Исключено {{personal.excluded}}</small>
+</article>
+<article class="card score team-score"><div class="score-title"><strong>План команды</strong><b>{{team|string|replace('.',',')}}%</b></div>
+<p><strong>{{totals.approved}} / {{totals.plan}}</strong> велосипедов</p>
+<div class="track"><div style="width:{{[team,100]|min}}%"></div></div>
+<p>{{'До цели ещё ' ~ (totals.plan-totals.approved) if totals.approved < totals.plan else 'План выполнен'}} · Макс. премия 30%</p></article>
+<article class="card score quality {{'fail' if personal.reworks>7 else 'warn' if personal.reworks>=6 else ''}}">
+<div class="score-title"><strong>Мои доработки</strong><b>{{personal.reworks}}</b></div>
+<div class="segments">{% for i in range(8) %}<i class="{{'filled' if i<personal.reworks else ''}}"></i>{% endfor %}</div>
+<p>{{'Порог превышен. Премия за месяц не начисляется.' if personal.reworks>7 else 'С восьмой доработки премия не начисляется.'}}</p>
+{% for e in personal.cases|reverse %}<details><summary>{{e.sn}} · {{e.time[:5]}}</summary>{{e.comment}}</details>{% endfor %}</article>

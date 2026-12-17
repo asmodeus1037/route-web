@@ -105,9 +105,9 @@ class Workshop(unittest.TestCase):
         self.post(action='intake',value='FRAME',note='IoT')
         self.login('shop')
         self.post('take',revision=1)
-        self.post(action='iot',revision=2,value='25-0001')
+        self.post(action='iot',revision=2,note='Нет сигнала',value='25-0001')
         self.assertNotIn('iot_request',self.bike())
-        self.post(action='iot',revision=2,value='25-0022')
+        self.post(action='iot',revision=2,note='Нет сигнала',value='25-0022')
         self.assertEqual(self.bike()['iot'],'25-0001')
         self.login('admin')
         self.post(action='accept',revision=3)
@@ -161,3 +161,62 @@ class Workshop(unittest.TestCase):
             self.shop.seed_pilot()
             self.assertIn(b'/shop/finish',self.c.get('/shop?view=mine').data)
             self.assertEqual(len(self.shop.load_state()['history']),1)
+
+    def start_repair(self):
+        self.post(action='intake',value='FRAME',note='Тормоз')
+        self.login('shop')
+        self.post('take',revision=1)
+
+    def test_only_one_active(self):
+        self.start_repair()
+        self.c.post('/shop/take',data=dict(sn='TEST-001',csrf='ok',revision=0))
+        self.assertEqual(self.shop.find_bike(self.shop.load_state(),'TEST-001')['status'],'ОЖИДАЕТ РЕМОНТА')
+        self.post('wait-parts',revision=2,needed_parts='камера')
+        self.c.post('/shop/take',data=dict(sn='TEST-001',csrf='ok',revision=0))
+        self.assertEqual(self.shop.find_bike(self.shop.load_state(),'TEST-001')['status'],'РЕМОНТ')
+
+    def test_request_from_parts_and_alert(self):
+        self.start_repair()
+        self.post(action='iot',revision=2,value='25-0123',note=' ')
+        self.assertNotIn('iot_request',self.bike())
+        fields=dict(revision=2,part_IoT=1,comment='Модуль',iot='0123',receipt='req')
+        self.assertEqual(self.post('finish',**fields).status_code,422)
+        self.post('finish',**fields,iot_reason='Обрыв контакта')
+        self.assertEqual(self.bike()['iot_request'],'25-0123')
+        self.login('admin')
+        self.assertEqual(self.c.get('/shop/alerts').json['iot'],1)
+        self.assertIn('Обрыв контакта',self.c.get('/shop?view=iot').get_data(as_text=True))
+        self.post(action='accept',revision=3)
+        self.assertEqual(self.c.get('/shop/alerts').json['iot'],0)
+        self.assertEqual(self.bike()['iot'],'25-0123')
+
+    def test_disposal_from_phone(self):
+        from io import BytesIO
+        self.start_repair()
+        self.post('disposal',revision=2,reason='Трещина')
+        self.assertEqual(self.bike()['status'],'РЕМОНТ')
+        self.post('disposal',revision=2,reason='Трещина',photo=(BytesIO(bytes.fromhex('ffd8ff00ffd9')),'a.jpg'))
+        key=self.bike()['disposal_id']
+        self.login('admin')
+        self.assertEqual(self.c.get('/shop/alerts').json['disposal'],1)
+        with self.c.session_transaction() as s:s['management_csrf']='d'
+        self.c.post('/admin/registry/disposal/'+key+'/decision',data=dict(csrf='d',decision='approved'))
+        self.assertEqual(self.bike()['status'],'УТИЛИЗАЦИЯ')
+
+    def test_supply_order(self):
+        self.login('shop')
+        for _ in range(2):self.post('supplies',id='a'*32,note='Стяжки')
+        self.assertEqual(len(self.shop.needs()),1)
+        self.login('admin')
+        self.assertEqual(self.c.get('/shop/alerts').json['supplies'],1)
+        self.post('supplies',id='a'*32,status='Получено',old='Новая')
+        self.assertFalse(self.shop.needs())
+
+    def test_month_phone(self):
+        self.login('shop')
+        with self.c.session_transaction() as s:s['display_name']='Сева'
+        with patch.dict(self.shop.current_app.config,SHOP_SHIFTS=lambda:{'орищенко всеволод':8}):
+            body=self.c.get('/shop?view=history').get_data(as_text=True)
+            self.assertIn('из 60',body)
+            self.assertIn('30%',body)
+            self.assertIn('<b>8</b>Смен',body)

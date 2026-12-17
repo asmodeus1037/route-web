@@ -6,6 +6,13 @@ document.querySelectorAll('[data-part-picker]').forEach((picker) => {
     const selected = picker.querySelector('.part-selected');
     const noParts = picker.closest('form').elements.no_parts;
     const items = new Map();
+    const fields = picker.closest('form').querySelector('[data-iot-fields]');
+    function updateIot() {
+        if (!fields) return;
+        const show = [...items.keys()].some(n => /^(iot|иот)$/i.test(n));
+        fields.hidden = !show;
+        fields.querySelectorAll('input,textarea').forEach(el => {el.required = show; el.disabled = !show;});
+    }
 
     function partButton(text, handler, label) {
         const button = document.createElement('button');
@@ -67,6 +74,7 @@ document.querySelectorAll('[data-part-picker]').forEach((picker) => {
     }
 
     function suggest() {
+        updateIot();
         const value = normalized(query.value);
         results.replaceChildren();
         if (!value) return;
@@ -126,6 +134,13 @@ document.querySelectorAll('[data-open-parts]').forEach((button) => {
             data.set('receipt',id);
             if (!await confirmed()) {
                 const r = await fetch(item.path,{method:'POST',body:data});
+                if (r.status === 422) {
+                    const error = await r.json();
+                    show(error.error);
+                    forms.filter(f=>f.elements.sn.value===data.get('sn')).forEach(f=>f.querySelector('[type=submit]').disabled=false);
+                    localStorage.removeItem(key);
+                    return;
+                }
                 if (!r.ok) throw Error();
                 if (!await confirmed()) {
                     show('Не принято · ' + data.get('sn') + '. Проверьте карточку и запчасти. Запись сохранена на телефоне.');
@@ -138,7 +153,7 @@ document.querySelectorAll('[data-open-parts]').forEach((button) => {
                 }
             }
             localStorage.removeItem(key);
-            location.assign('/shop?view=queue');
+            location.assign(data.has('iot') ? '/shop?view=mine' : '/shop?view=queue');
         } catch {
             show('Ожидаем подтверждения. Запись осталась на телефоне. Повторим при подключении.');
         } finally {busy.delete(key);}

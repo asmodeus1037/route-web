@@ -257,9 +257,23 @@ def photo_mime(data):
 @management_bp.post('/admin/registry/disposal')
 def submit_disposal():
     sn = request.form.get('sn', '').strip()
+    back = url_for('management.registry', q=sn)
+    try:
+        bike = next((row for row in registry_rows() if row['Номер рамы'] == sn), None)
+    except Exception:
+        bike = None
+    if not bike or bike.get('Статус учёта', '').casefold() == 'списан':
+        flash('Рама не найдена в активном учёте или велосипед уже списан.')
+        return redirect(back)
+    result=store_disposal(sn,back)
+    if not isinstance(result,str):return result
+    flash('Тестовая заявка отправлена на подтверждение.')
+    return redirect(back)
+
+
+def store_disposal(sn,back,repair_id=None):
     reason = request.form.get('reason', '').strip()
     photo = request.files.get('photo')
-    back = url_for('management.registry', q=sn)
     if not sn or not reason or len(reason) > 1000 or photo is None:
         flash('Укажите раму, причину и приложите фото.')
         return redirect(back)
@@ -267,13 +281,6 @@ def submit_disposal():
     mime = photo_mime(data)
     if not mime or len(data) > PHOTO_LIMIT:
         flash('Фото должно быть в формате JPG, PNG или WebP, до 5 МБ.')
-        return redirect(back)
-    try:
-        bike = next((row for row in registry_rows() if row['Номер рамы'] == sn), None)
-    except Exception:
-        bike = None
-    if not bike or bike.get('Статус учёта', '').casefold() == 'списан':
-        flash('Рама не найдена в активном учёте или велосипед уже списан.')
         return redirect(back)
     folder = directory()
     with locked(folder, 'pilot-disposals'):
@@ -288,12 +295,11 @@ def submit_disposal():
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        items[key] = {'id': key, 'sn': sn, 'reason': reason, 'mime': mime, 'state': 'pending',
+        items[key] = {'repair_id':repair_id,'id': key, 'sn': sn, 'reason': reason, 'mime': mime, 'state': 'pending',
                       'created': datetime.now(MSK).isoformat(timespec='minutes'),
                       'author': session['master_name'], 'author_login': session['master_login']}
         save_object(disposal_path(), items)
-    flash('Тестовая заявка отправлена на подтверждение.')
-    return redirect(back)
+    return key
 
 
 @management_bp.post('/admin/registry/disposal/<key>/decision')
@@ -307,10 +313,18 @@ def decide_disposal(key):
         item = items.get(key)
         if not item:
             abort(404)
+        if item.get('repair_id') and item['author_login']==session['master_login']:abort(403)
         if item['state'] == 'pending':
             item.update(state=decision, reviewer=session['master_name'], reviewer_login=session['master_login'],
                         decided=datetime.now(MSK).isoformat(timespec='minutes'), decision_comment=comment)
             save_object(disposal_path(), items)
+    if item.get('repair_id'):
+        from shop import shop_lock,load_state,reconcile_disposals,save_state
+        with shop_lock():
+            state=load_state()
+            reconcile_disposals(state)
+            save_state(state)
+        return redirect(url_for('management.disposal_reviews'))
     if session.get('role') == 'shop_admin':
         return redirect(url_for('management.disposal_reviews'))
     return redirect(url_for('management.registry', q=item['sn']))

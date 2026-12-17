@@ -7422,7 +7422,7 @@ def shop_shifts():
     title=schedule_month_title(month)
     rows,_=cached_schedule_data(_roster_rows,title,180,lambda:schedule_roster(title))
     _,people=field_calendar(rows or [],[],[],month,today,team='shop',accounts=active_accounts())
-    return {p['name'].strip().casefold():sum(d['working'] and d['day']<=today for d in p['days']) for p in people}
+    return {p['key']:sum(d['working'] and d['day']<=today for d in p['days']) for p in people}
 
 
 app.config['SHOP_SHIFTS']=shop_shifts
