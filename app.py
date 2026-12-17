@@ -7959,17 +7959,20 @@ def master_trunk(name):
         qtys = request.form.getlist('qty')
         chosen = set(request.form.getlist('take'))
         source = (request.form.get('source') or '').strip()
-        loaded = []
         plan = []
+        if len(names) != len(qtys):
+            error = 'Проверьте количество запчастей'
         for part_name, qty_raw in zip(names, qtys):
             if part_name not in chosen or part_name not in PARTS_SET:
-                continue
+                error = 'Список изменился. Проверьте выбранные запчасти.'
+                break
             try:
                 qty = int(qty_raw or 0)
             except Exception:
                 qty = 0
             if qty <= 0:
-                continue
+                error = 'Количество должно быть больше нуля'
+                break
             plan.append((part_name, qty))
         if source not in ('ceh', 'zelenograd'):
             error = 'Выберите склад'
@@ -8008,11 +8011,25 @@ def master_trunk(name):
                             action = 'Взял со склада Зеленоград' if source == 'zelenograd' else 'Взял'
                             record_stock_move(data, token + ':' + part_name, name, action, part_name, qty, token)
                         receipts[token] = receipt
+                        data.setdefault('_load_dates', {})[token] = get_msk_now().strftime('%d.%m.%Y %H:%M')
                         save_trunks(data)
             if not error:
                 drain_trunk_moves()
                 return redirect(url_for('master_trunk', name=name, loaded=1), code=303)
+    data = load_trunks()
+    history = []
+    frequency = {}
+    for key, (owner, warehouse, items) in reversed(data.get('_loads', {}).items()):
+        if owner != name:
+            continue
+        history.append(dict(date=data.get('_load_dates', {}).get(key), warehouse=warehouse, parts=items))
+        for part in items:
+            frequency[part] = frequency.get(part, 0) + 1
     rows, total_qty = trunk_rows(name)
+    rows.sort(key=lambda row: row['name'].casefold())
+    frequent = sorted((row['name'] for row in rows if row['name'] in frequency),
+                      key=frequency.get, reverse=True)[:5]
+    rows.sort(key=lambda row: frequent.index(row['name']) if row['name'] in frequent else len(frequent))
     stock = [row for row in rows if row['qty'] > 0]
     try:
         zel = load_zelenograd()
@@ -8027,6 +8044,8 @@ def master_trunk(name):
             zelenograd.append({'name': part_name, 'qty': qty})
     return render_template(
         'trunk.html',
+        history=history, frequent=frequent, defaults=FIELD_PART_DEFAULT_QUANTITIES,
+        saved_loads=[key for key, receipt in data.get('_loads', {}).items() if receipt[0] == name],
         name=name,
         parts=rows,
         stock=stock,

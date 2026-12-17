@@ -3,134 +3,101 @@
 <head>
     <link rel="stylesheet" href="/static/css/page-caret.css">
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <title>Мой багажник</title>
     <link rel="stylesheet" href="/static/css/master.css?v=18">
-    <style>
-        .trunk-card { background: #fff; border-radius: 16px; padding: 14px; margin: 10px 0; }
-        .stock { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #f5f5f4; font-size: 16px; }
-        .load-btn { width: 100%; margin-top: 14px; height: 52px; border: 0; border-radius: 14px; background: #15803d; color: #fff; font: inherit; font-weight: 800; font-size: 17px; }
-        .muted { color: #78716c; font-size: 14px; line-height: 1.35; }
-        .err { background: #fee2e2; color: #991b1b; padding: 10px; border-radius: 10px; }
-        .ok { background: #dcfce7; color: #166534; padding: 10px; border-radius: 10px; }
-        body[data-page="trunk"] .part-field { position: relative; margin-top: 10px; }
-        body[data-page="trunk"] .part-query {
-            width: 100%;
-            height: 56px;
-            border: 3px solid #e11d48;
-            background: #fff1f2;
-            border-radius: 14px;
-            padding: 0 14px;
-            font-size: 18px;
-            font-weight: 800;
-            color: #1e293b;
-        }
-        body[data-page="trunk"] .part-query:focus {
-            outline: none;
-            background: #fff;
-            box-shadow: 0 0 0 4px rgba(225, 29, 72, 0.2);
-        }
-        body[data-page="trunk"] .part-suggest,
-        body[data-page="trunk"] .part-suggest.is-float {
-            position: static;
-            top: auto;
-            right: auto;
-            bottom: auto !important;
-            left: auto;
-            margin-top: 8px;
-            max-height: 280px;
-            box-shadow: none;
-            border: 1px solid #fecdd3;
-            background: #fff;
-        }
-        body[data-page="trunk"] .part-hit,
-        body[data-page="trunk"] .part-miss {
-            min-height: 48px;
-            font-size: 17px;
-            font-weight: 700;
-        }
-        body[data-page="trunk"] .part-chip {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
-            overflow-wrap: anywhere;
-            background: #f8fafc;
-            border-radius: 12px;
-            padding: 8px 10px;
-            margin-top: 8px;
-        }
-        body[data-page="trunk"] .qty {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        body[data-page="trunk"] .qty button {
-            width: 40px;
-            height: 40px;
-            border: 0;
-            border-radius: 10px;
-            background: #e2e8f0;
-            color: #152a42;
-            font-size: 22px;
-            font-weight: 800;
-        }
-        body[data-page="trunk"] .qty input {
-            width: 52px;
-            height: 40px;
-            text-align: center;
-            font-size: 18px;
-            font-weight: 800;
-            border: 1px solid #e7e5e4;
-            border-radius: 10px;
-        }
-        body[data-page="trunk"] .part-chip .drop {
-            grid-column: 1 / -1;
-            justify-self: start;
-            color: #b45309;
-            background: transparent;
-            border: 0;
-            font-weight: 800;
-            min-height: 36px;
-        }
-        .btn-transfer, #cancelTransfer { font: inherit; padding: 6px 10px; cursor: pointer; }
-        #transferDialog { border: 0; border-radius: 14px; width: min(460px, 94vw); }
-        #transferDialog::backdrop { background: #0f172a80; }
-    </style>
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
+    <style>
+        [hidden] { display:none !important }
+        .bag { max-width:680px; margin:auto; padding-bottom:110px }
+        .bag, #transferDialog { overflow-wrap:anywhere }
+        .bag :is(input,button), #transferDialog button { font:inherit; min-width:0; min-height:44px; border-radius:12px; box-sizing:border-box }
+        .bag button, #transferDialog button { background:#e9eff9; border:0; color:#183e76; font-weight:700; padding:8px 12px; touch-action:manipulation }
+        .bag .primary, #transferDialog .load-btn { width:100%; min-height:52px; background:#174ec7; color:white; margin:10px 0 }
+        .bag .primary:disabled { background:#536882 }
+        .bag input { border:1px solid #becde1; background:white; color:#152a42; font-size:16px; padding:10px; width:100% }
+        .bag .panel { padding:0 12px; background:white; border-radius:16px; margin:10px 0 }
+        .bag .line { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid #e6edf5 }
+        .bag .stock-line { grid-template-columns:minmax(0,1fr) auto 44px }
+        .bag .counter { display:grid; grid-template-columns:44px 54px 44px; gap:4px }
+        .bag .counter button { font-size:22px; padding:0 }
+        .bag .counter input { padding:2px; text-align:center; font-weight:bold }
+        .bag .selected .counter button:last-child, .bag button[aria-pressed=true] { color:white; background:#174ec7 }
+        .bag .selected { color:#124da8; font-weight:600 }
+        .bag small { display:block; font-size:14px; color:#526680 }
+        .bag .sources { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin:12px 0 }
+        .bag summary { cursor:pointer; padding:14px 0; font-weight:700 }
+        .bag details+details { border-top:1px solid #e6edf5 }
+        .bag h2 { font-size:17px; padding-top:14px }
+        .bag .bar { position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:min(100%,700px); box-sizing:border-box; padding:0 12px env(safe-area-inset-bottom); background:white; box-shadow:0 -4px 18px #132a4814; z-index:100 }
+        body.loading-bag .dock { display:none!important }
+        #transferDialog { border:0; border-radius:16px; width:min(440px,92vw); box-sizing:border-box }
+        #transferDialog::backdrop { background:#14294388 }
+        .err,.ok { padding:12px; border-radius:10px; background:#dcfce7; color:#166534 }
+        .err { background:#fee2e2; color:#991b1b }
+        @media(max-width:359px) {
+            .bag .part-line { grid-template-columns:1fr }
+            .bag .counter { justify-self:end }
+        }
+    </style>
 </head>
 <body data-master="{{ name }}" data-page="trunk" class="ui ui-field">
     <div class="brand"><img src="/static/img/vanta.png" alt="Vanta"></div>
-    <h1>Мой багажник</h1>
-    <p class="muted">{{ name }} · сейчас {{ total_qty }} шт</p>
-    {% if error %}<div class="err">{{ error }}</div>{% endif %}
-    {% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
-
-    <div class="trunk-card">
-        <strong>Сейчас лежит у меня</strong>
-        {% for part in stock %}
-        <div class="stock"><span>{{ part.name }}</span><b>{{ part.qty }} шт</b>
-            <button type="button" class="btn-transfer" data-part="{{ part.name }}" data-count="{{ part.qty }}">Передать</button>
+    <main class="bag">
+    {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+    <section id="inventory">
+        <h1>Мой багажник</h1>
+        <small>{{ name }} · {{ total_qty }} шт.</small>
+        {% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
+        <button class="primary" id="openLoad">＋ Взять запчасти</button>
+        <input type="search" id="bagSearch" placeholder="Поиск по багажнику" aria-label="Поиск по багажнику">
+        <div class="panel">
+        {% for part in stock|sort(attribute='name') %}
+            <div class="line stock-line" data-name="{{ part.name }}">
+                <span>{{ part.name }}</span><b>{{ part.qty }} шт.</b>
+                <button type="button" class="btn-transfer" data-part="{{ part.name }}" data-count="{{ part.qty }}" aria-label="Передать {{ part.name }}">⋯</button>
+            </div>
+        {% else %}<p>Багажник пуст</p>{% endfor %}
         </div>
-        {% else %}
-        <p class="muted">Пока пусто.</p>
-        {% endfor %}
-    </div>
-
-    <form class="trunk-card" id="loadForm" method="post">
+        <p id="bagEmpty" hidden>Ничего не найдено</p>
+        <details class="panel"><summary>История пополнений</summary>
+        {% for record in history %}
+            <details><summary>{{ record.date or 'Без даты' }} · {{ 'Цех-склад' if record.warehouse == 'ceh' else 'Зеленоград' }} · {{ record.parts.values()|sum }} шт.</summary>
+                {% for part, qty in record.parts.items() %}<div class="line"><span>{{ part }}</span><b>{{ qty }} шт.</b></div>{% endfor %}
+            </details>
+        {% else %}<p>Пополнений пока нет</p>{% endfor %}
+        </details>
+    </section>
+    <form id="loadForm" method="post" hidden>
+        <button type="button" id="closeLoad">← В багажник</button>
+        <h1>Взять запчасти</h1>
         <input type="hidden" name="load_id" value="{{ load_id }}">
-        <strong>Взять со склада</strong>
-        <p class="muted">Выберите склад, запчасть и количество.</p>
-        <label class="stock"><span><input type="radio" name="source" value="ceh" required> Цех-Склад</span></label>
-        <label class="stock"><span><input type="radio" name="source" value="zelenograd"> Склад Зеленоград</span></label>
-        {% if zelenograd %}
-        <p class="muted">Сейчас в Зеленограде: {% for item in zelenograd %}{{ item.name }} {{ item.qty }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
-        {% else %}
-        <p class="muted">Склад Зеленоград пока пуст.</p>
-        {% endif %}
-        <div id="picker"></div>
-        <div id="chosen"></div>
-        <button class="load-btn" type="submit">Загрузить багажник</button>
+        <input type="hidden" name="source">
+        <div class="sources">
+            <button type="button" data-source="ceh">Цех-склад</button>
+            <button type="button" data-source="zelenograd">Зеленоград</button>
+        </div>
+        <section id="catalogPanel" hidden>
+            <input id="partSearch" type="search" placeholder="Найти запчасть" aria-label="Найти запчасть">
+            <div class="panel">
+            {% for part in parts %}
+                {% if loop.first and frequent %}<h2 id="popular">Часто беру</h2>{% endif %}
+                {% if loop.index0 == frequent|length %}<h2 id="other">По алфавиту</h2>{% endif %}
+                <div class="line part-line" data-name="{{ part.name }}">
+                    <span>{{ part.name }}<small></small></span>
+                    <div class="counter">
+                        <button type="button" aria-label="Убавить {{ part.name }}">−</button>
+                        <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="0" autocomplete="off" aria-label="Количество {{ part.name }}">
+                        <button type="button" aria-label="Добавить {{ part.name }}">+</button>
+                    </div>
+                </div>
+            {% endfor %}
+            </div>
+            <p id="noHits" hidden>Ничего не найдено</p>
+            <div class="bar"><button class="primary" type="submit" disabled>Добавить в багажник</button></div>
+        </section>
     </form>
-
+    </main>
     <dialog id="transferDialog">
     <form class="trunk-card" id="transferForm" method="post">
         <strong id="transferPart"></strong>
@@ -167,96 +134,126 @@
             if (submit.disabled) event.preventDefault();
             submit.disabled = true;
         });
-        var catalog = {{ parts|map(attribute='name')|list|tojson }};
-        var picker = document.getElementById('picker');
-        var chosen = document.getElementById('chosen');
-        picker.innerHTML = '<div class="part-field"><input class="part-query" type="text" placeholder="Например: камера" autocomplete="off" enterkeyhint="search"></div>';
-        var input = picker.querySelector('input');
-        var suggest = document.createElement('div');
-        suggest.className = 'part-suggest';
-        input.parentNode.appendChild(suggest);
-        function key(value) { return String(value || '').toLowerCase().replace(/ё/g, 'е'); }
-        function showMatches() {
-            var q = key(input.value).trim();
-            if (!q) { suggest.innerHTML = ''; return; }
-            var hits = catalog.filter(function(name) { return key(name).indexOf(q) !== -1; });
-            if (!hits.length) {
-                suggest.innerHTML = '<div class="part-miss">Такой запчасти нет в списке</div>';
-                return;
-            }
-            suggest.innerHTML = hits.slice(0, 8).map(function(name) {
-                return '<button type="button" class="part-hit">' + name.replace(/</g, '') + '</button>';
-            }).join('');
-            suggest.querySelectorAll('button').forEach(function(button) {
-                button.addEventListener('click', function() {
-                    var partName = button.textContent;
-                    if (Array.from(chosen.children).some(item => item.dataset.name === partName)) {
-                        input.value = '';
-                        suggest.innerHTML = '';
-                        return;
-                    }
-                    var row = document.createElement('div');
-                    row.className = 'part-chip';
-                    row.setAttribute('data-name', partName);
-                    row.innerHTML = '<span></span><div class="qty"><button type="button" data-step="-1">−</button><input type="number" min="1" required name="qty" value="1"><button type="button" data-step="1">+</button></div><button type="button" class="drop">убрать</button>';
-                    row.querySelector('span').textContent = partName;
-                    row.querySelector('.drop').addEventListener('click', function() { row.remove(); });
-                    row.querySelectorAll('[data-step]').forEach(function(step) {
-                        step.addEventListener('click', function() {
-                            var field = row.querySelector('input');
-                            var next = (parseInt(field.value, 10) || 1) + parseInt(step.getAttribute('data-step'), 10);
-                            field.value = next < 1 ? 1 : next;
-                        });
-                    });
-                    ['take', 'part'].forEach(function(field) {
-                        var hidden = document.createElement('input');
-                        hidden.type = 'hidden';
-                        hidden.name = field;
-                        hidden.value = partName;
-                        row.appendChild(hidden);
-                    });
-                    chosen.appendChild(row);
-                    input.value = '';
-                    suggest.innerHTML = '';
-                    input.focus();
-                });
-            });
+    </script>
+    <script>
+    (() => {
+        const form = document.getElementById('loadForm');
+        const submit = form.querySelector('[type=submit]');
+        const open = document.getElementById('openLoad');
+        const search = document.getElementById('partSearch');
+        const rows = [...form.querySelectorAll('.part-line')];
+        const sources = [...form.querySelectorAll('[data-source]')];
+        const defaults = {{ defaults|tojson }};
+        const stock = new Map({{ zelenograd|tojson }}.map(item => [item.name, item.qty]));
+        const storageKey = 'trunk-draft:' + document.body.dataset.master;
+        const saved = new Set({{ saved_loads|tojson }});
+        let draft = {};
+        try { draft = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
+        if (saved.has(draft.id)) draft = {};
+        if (draft.id && /^[a-f0-9]{32}$/.test(draft.id)) form.elements.load_id.value = draft.id;
+        const selected = new Map(Object.entries(draft.items || {}));
+        let source = draft.source || '';
+        const normalize = value => value.trim().toLowerCase().replaceAll('ё','е');
+        document.getElementById('bagSearch').oninput = event => {
+            const items = [...document.querySelectorAll('.stock-line')];
+            for (const row of items) row.hidden = !normalize(row.dataset.name).includes(normalize(event.target.value));
+            document.getElementById('bagEmpty').hidden = !items.length || items.some(row => !row.hidden);
+        };
+        function update() {
+            let total = 0;
+            for (const qty of selected.values()) total += qty;
+            submit.textContent = 'Добавить в багажник · ' + selected.size + ' поз. / ' + total + ' шт.';
+            submit.disabled = !source || !total;
+            open.textContent = total ? 'Продолжить пополнение · ' + total + ' шт.' : '＋ Взять запчасти';
+            try {
+                if (total) localStorage.setItem(storageKey, JSON.stringify({
+                    id: form.elements.load_id.value, source, items: Object.fromEntries(selected)
+                }));
+                else localStorage.removeItem(storageKey);
+            } catch {}
         }
-        input.addEventListener('input', showMatches);
-        function chooseTypedPart() {
-            var hits = Array.from(suggest.querySelectorAll('button'));
-            var match = hits.find(button => key(button.textContent) === key(input.value.trim()));
-            if (match || hits.length === 1) (match || hits[0]).click();
+        function filter() {
+            const query = normalize(search.value);
+            let visible = 0;
+            for (const row of rows) {
+                row.hidden = !normalize(row.dataset.name).includes(query);
+                if (!row.hidden) visible++;
+            }
+            form.querySelectorAll('h2').forEach(title => title.hidden = !!query);
+            document.getElementById('noHits').hidden = !!visible;
         }
-        input.addEventListener('keydown', function(event) {
-            if (event.key !== 'Enter') return;
-            event.preventDefault();
-            chooseTypedPart();
-        });
-        window.addEventListener('pageshow', function(event) {
-            if (event.persisted) location.reload();
-        });
-        document.getElementById('loadForm').addEventListener('submit', function(event) {
-            if (input.value.trim()) chooseTypedPart();
-            if (input.value.trim()) {
-                event.preventDefault();
-                alert('Уточните название запчасти или выберите её из списка');
-                input.focus();
-                return;
+        function warehouse(value) {
+            source = value;
+            form.elements.source.value = value;
+            sources.forEach(button => button.setAttribute('aria-pressed', button.dataset.source === value));
+            document.getElementById('catalogPanel').hidden = !value;
+            for (const row of rows) {
+                row.querySelector('small').textContent = value === 'zelenograd'
+                    ? 'На складе ' + (stock.get(row.dataset.name) || 0) + ' шт.' : '';
             }
-            var rows = chosen.querySelectorAll('.part-chip');
-            if (!rows.length) {
-                event.preventDefault();
-                alert('Сначала выберите запчасть из списка');
-                return;
+            update();
+        }
+        sources.forEach(button => button.onclick = () => warehouse(button.dataset.source));
+        search.oninput = filter;
+        for (const row of rows) {
+            const name = row.dataset.name;
+            const field = row.querySelector('input');
+            const [minus, plus] = row.querySelectorAll('button');
+            function set(qty) {
+                if (qty) selected.set(name, qty);
+                else selected.delete(name);
+                row.classList.toggle('selected', qty > 0);
+                minus.disabled = !qty;
+                plus.disabled = qty >= 999999;
+                field.value = qty;
             }
-            var submit = event.target.querySelector('.load-btn');
-            if (submit.disabled) {
-                event.preventDefault();
-                return;
+            set(selected.get(name) || 0);
+            minus.onclick = () => { set(Math.max(0, Number(field.value) - 1)); update(); };
+            plus.onclick = () => {
+                const first = defaults[name] || (name === 'Подшипник' ? 2 : 1);
+                set(Number(field.value) ? Number(field.value) + 1 : first);
+                update();
+            };
+            field.onfocus = () => field.select();
+            field.oninput = () => {
+                const digits = field.value.replace(/[^0-9]/g, '');
+                set(Number(digits));
+                if (!digits) field.value = '';
+                update();
+            };
+            field.onblur = () => { if (!field.value) field.value = '0'; };
+        }
+        warehouse(source);
+        function showPage() {
+            const loading = location.hash === '#load';
+            document.body.classList.toggle('loading-bag', loading);
+            document.getElementById('inventory').hidden = loading;
+            form.hidden = !loading;
+            window.scrollTo(0,0);
+        }
+        open.onclick = () => location.hash = 'load';
+        document.getElementById('closeLoad').onclick = () => location.hash = '';
+        window.addEventListener('hashchange', showPage);
+        window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+        if ({{ (request.method == 'POST' and not request.form.get('action'))|tojson }}) location.hash = 'load';
+        else if ({{ (request.args.get('loaded') == '1')|tojson }} && location.hash === '#load') history.replaceState(null,'',location.pathname);
+        showPage();
+        form.onkeydown = event => {
+            if (event.key === 'Enter') { event.preventDefault(); event.target.blur(); }
+        };
+        form.onformdata = event => {
+            for (const [part, qty] of selected) {
+                event.formData.append('take', part);
+                event.formData.append('part', part);
+                event.formData.append('qty', qty);
             }
+        };
+        form.onsubmit = event => {
+            if (submit.disabled) return event.preventDefault();
             submit.disabled = true;
-        });
+            submit.textContent = 'Сохраняем…';
+        };
+    })();
     </script>
 </body>
 </html>
