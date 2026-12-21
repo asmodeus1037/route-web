@@ -9,7 +9,7 @@
     {% if daily %}<link rel="stylesheet" href="/static/css/shop_today.css">{% endif %}
     <link rel="stylesheet" href="/static/css/shop.css?v=3">
     <link rel="stylesheet" href="/static/css/management.css">
-    <link rel="stylesheet" href="/static/css/ui.css?v=1">
+    <link rel="stylesheet" href="/static/css/ui.css?v=2">
 <style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=4"></head>
 <body class="ui ui-shop {{'phone' if role!='admin' else 'supervisor'}}" data-user="{{account}}" data-token="{{csrf}}">
     {% if role!='admin' %}{% include 'shop_phone.html' %}{% else %}

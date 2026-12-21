@@ -307,3 +307,91 @@ body.ui-shop {
     margin-inline: 0;
     border-radius: 0 0 var(--ui-radius) var(--ui-radius);
 }
+
+/* VB Service · Classic + Premium */
+:root {
+    --ui-page:#f3f6fa;
+    --ui-ink:#152d49;
+    --ui-navy:#12253e;
+    --ui-line:#dce5ef;
+    --ui-blue:#135ad6;
+    --ui-tint:#edf4ff;
+    --ui-radius:16px;
+    --ui-shadow:0 3px 10px #14294108;
+    --vb-head:linear-gradient(116deg,#101f35,#1b4164);
+    --vb-mint:#81efd2;
+}
+.ui .vb-word {font:800 12px/1.2 "Segoe UI",sans-serif;letter-spacing:1.35px;white-space:nowrap;color:white}
+.ui.ui-field .brand img,.ui.ui-shop .identity img,.ui.ui-auth .logo img,.ui .vb-admin-logo {
+    display:block;width:34px;height:34px;filter:none;border-radius:50%;object-fit:cover;flex:none
+}
+.ui .vb-admin-logo {display:inline-block;vertical-align:middle;margin-right:5px}
+.ui.ui-shop .phone-head,.ui.ui-shop .shop-day .day-summary,.ui.ui-shop .month-board .month-hero,
+.ui.ui-dispatch #appContainer > h1,.ui.ui-admin-page > :is(.page,.container,.wrap,main) > h1,
+.ui.ui-management > .management-page > h1,.ui.ui-iot .header {background:var(--vb-head);color:white}
+.ui.ui-shop .identity {gap:7px;flex-wrap:wrap}
+.ui.ui-shop .identity a {padding-inline:3px}
+.ui .vb-plan {display:grid;justify-items:end;gap:6px;flex:none}
+.ui .vb-ring {display:grid;place-items:center;width:78px;aspect-ratio:1;border-radius:50%;background:conic-gradient(var(--vb-mint) var(--vb-fill),#ffffff26 0)}
+.ui .vb-ring b {display:grid;place-items:center;width:66px;aspect-ratio:1;border-radius:50%;background:#193b5c;color:var(--vb-mint);font-size:17px}
+.ui.ui-shop .phone-nav a[aria-current],.ui.ui-field .dock :is(a,.dock-more).on {background:#dff7f0;color:#05654f;border-radius:11px}
+.ui.ui-shop .phone-nav,.ui.ui-field .dock {border-color:var(--ui-line);box-shadow:0 -4px 18px #17283e0d}
+.ui.ui-field .brand {
+    background:var(--vb-head);color:white;border:0;border-radius:0 0 21px 21px;
+    padding:16px 18px;gap:9px;justify-content:flex-start;align-items:center;margin-bottom:16px
+}
+.ui.ui-field .brand-out {color:#ebf4ff;font-size:14px;font-weight:600}
+.ui.ui-field .brand:has(+ .vb-route) {margin-bottom:0;border-radius:0}
+.ui-field .vb-route {
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--vb-head);color:white;padding:6px 18px 20px;margin-bottom:16px;border-radius:0 0 24px 24px
+}
+.ui-field .vb-route small {font-size:14px;color:#c3d6ed}
+.ui-field .vb-route h1 {margin:4px 0 0;color:white;font-size:clamp(23px,6.7vw,31px);letter-spacing:-.7px;overflow-wrap:anywhere}
+.ui-field .vb-route .sub-title {
+    box-sizing:border-box;display:grid;place-items:center;flex:none;margin:0;padding:4px;
+    width:92px;height:92px;border-radius:50%;border:5px solid var(--vb-mint);font-size:15px;
+    line-height:1.18;font-weight:700;color:white;text-align:center;overflow-wrap:anywhere
+}
+.ui.ui-field .darks-grid {gap:12px}
+.ui.ui-field .darks-card,.ui.ui-field .ticket,.ui-field .stat-card {
+    border-radius:17px;box-shadow:var(--ui-shadow);overflow-wrap:anywhere
+}
+.ui.ui-field .darks-card {padding:16px}
+.ui.ui-field .card-copy {min-width:0}
+.ui.ui-field .darks-card .address {font-weight:700;line-height:1.3}
+.ui.ui-field .darks-card .number {font-size:13px;margin-top:5px}
+.ui.ui-field .darks-card:not(.high) .count-pill {background:#e5efff;color:#124ba9}
+.ui.ui-field .darks-card.high {border-left:5px solid #d82c48}
+.ui.ui-field .evacuation-form {border-left:5px solid #f59344}
+.ui.ui-field .bike-kind:not(.kind-bad) {display:inline-block;background:#eaf2ff;color:#194b8c;padding:5px 9px;border-radius:9px;font-weight:650}
+.ui.ui-field .ticket-header {flex-wrap:wrap}
+.ui.ui-field .sub-title:not(.vb-route *) {flex-wrap:wrap;gap:8px}
+.ui.ui-field .stat-card:not(.stat-full) {border-color:var(--ui-line)}
+.ui.ui-auth {background:linear-gradient(165deg,#102139 0%,#1b4164 38%,#edf3fa 38%);--primary:var(--ui-blue);--primary-dark:#1044a4;--primary-light:#e9f1ff}
+.ui.ui-auth .container {border:none;border-radius:24px;padding:0 24px 26px;box-shadow:0 18px 50px #12253e22}
+.ui.ui-auth .logo {display:flex;align-items:center;justify-content:center;gap:12px;margin:0 -24px 23px;padding:26px 12px;background:var(--vb-head);border-radius:23px 23px 0 0}
+.ui.ui-auth .logo img {width:52px;height:52px}
+.ui.ui-auth .vb-word {font-size:18px;letter-spacing:2px}
+.ui.ui-auth .btn-login {background:var(--ui-blue);border-radius:13px}
+.ui.ui-auth .btn-login:hover {background:#1044a4}
+.ui.ui-auth input:focus {border-color:var(--ui-blue);box-shadow:0 0 0 3px #1455c91c}
+.ui .management-nav {background:#fff;border-radius:17px;padding:12px}
+.ui .management-nav :is(a,button) {border-radius:11px;border-color:#dbe6f5;font-weight:600}
+.ui .management-nav [aria-current] {background:#dff7f0;color:#075b49;border-color:#b6eddd}
+.ui.ui-dispatch :is(.action-group,.darkstore-card,.stat-card),.ui.ui-management .management-card {border-radius:16px;box-shadow:var(--ui-shadow)}
+.ui.ui-dispatch .action-group {border-color:var(--ui-line)}
+.ui.ui-admin-page :is(.card,.panel),.ui.ui-shop .bike-card {border-radius:17px}
+.ui :is(.stat-card,.day-summary,.month-hero,.count-pill,.vb-route) {font-variant-numeric:tabular-nums}
+@media(max-width:360px) {
+    .ui .vb-word {font-size:11px;letter-spacing:.8px}
+    .ui.ui-shop .identity span {padding:4px 6px}
+    .ui.ui-field .brand {padding-inline:12px}
+    .ui.ui-auth .container {margin-top:10px}
+    .ui .vb-admin-logo {width:25px;height:25px}
+}
+.ui-field .vb-route .sub-title {display:block;padding:15px 3px 0;word-spacing:90px;font-size:13px;line-height:1.2}
+.ui-field .vb-route .sub-title::first-line {font-size:26px;color:var(--vb-mint)}
+.ui-field .vb-route,.ui.ui-field .brand:has(+ .vb-route) {background:linear-gradient(90deg,#101f35,#1b4164)}
+.ui.ui-auth .footer {color:#576e86}
+.ui.ui-shop .shop-day .day-summary>div {display:flex;flex-direction:column;justify-content:space-between}
