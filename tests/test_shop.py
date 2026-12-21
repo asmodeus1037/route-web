@@ -323,3 +323,13 @@ class Workshop(unittest.TestCase):
         self.assertEqual(self.bike()['status'],'ОЖИДАЕТ РЕМОНТА')
         self.assertEqual(self.bike()['reason'],'Руль')
         self.assertEqual(len(self.shop.load_state()['history']),1)
+
+    def test_mobile_month_and_wait_note(self):
+        self.start_repair()
+        self.post('wait-parts',revision=2,needed_parts='Камера')
+        self.login('shop_admin')
+        self.assertEqual(self.c.get('/shop?view=parts').get_data(as_text=True).count('Камера</p>'),1)
+        body=self.c.get('/shop?view=history').get_data(as_text=True)
+        for label in ('month-board','Выполнение плана','По мастерам','Расход запчастей'):
+            self.assertIn(label,body)
+        self.assertNotIn('Изменить план',body)

@@ -78,3 +78,6 @@ body.ui-shop.phone{max-width:620px;padding:0 14px calc(105px + env(safe-area-ins
 .ui-shop .card.bike-card.parts-arrived{background:#f1fff7;border:2px solid #229565;box-shadow:0 3px 12px #16604510}
 .ui-shop.phone .shop-tabs a{display:flex;align-items:center;justify-content:center;flex:1 1 124px;padding:12px 8px;text-align:center;border-radius:14px;color:#174782;background:white;border:1px solid #d5e0ed;font-weight:650;text-decoration:none}
 .ui-shop.phone .shop-tabs{margin:10px 0}
+.ui-shop.phone .counts,.ui-shop.supervisor .counts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 14px;overflow:visible}
+.ui-shop .counts span{flex:0 0 auto;padding:7px 10px;color:#294561;font-weight:600;background:#fff;border:1px solid #dfe7ef}
+.ui-shop.phone .search input[type=search]{font-size:16px;padding-inline:9px}

@@ -1,0 +1,35 @@
+{% set names = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'] %}
+{% set percent = (100*totals.approved/totals.plan)|round(1) if totals.plan else 0 %}
+<section class="month-board" aria-label="Итоги мастерской">
+  <header class="month-hero">
+    <div>{{names[(month[5:]|int)-1]}} {{month[:4]}} · Вся мастерская</div>
+    <div class="month-value"><span><b>{{totals.approved}}</b> из {{totals.plan}}</span><strong>{{percent|string|replace('.',',')}}%</strong></div>
+    <div class="month-track" role="progressbar" aria-label="Выполнение плана" aria-valuenow="{{[percent,100]|min}}"><i style="width:{{[percent,100]|min}}%"></i></div>
+    <div class="month-caption">{% if totals.approved < totals.plan %}До плана осталось {{totals.plan-totals.approved}}{% else %}План выполнен{% endif %}</div>
+    <div class="month-forecast">Прогноз на конец месяца <b>{{totals.forecast}}</b></div>
+  </header>
+  <div class="month-metrics">
+    {% for label,n in [('Принято',totals.accepted),('На сверке',totals.pending),('Исключено',totals.excluded),('Доработки',totals.reworks)] %}
+    <div>{{label}}<b>{{n}}</b></div>
+    {% endfor %}
+  </div>
+  <h2>Моя статистика</h2>
+  <div class="month-personal">
+    <div><b>{{personal.approved}}</b>Зачтено</div><div><b>{{personal.accepted}}</b>Принято</div><div><b>{{personal.reworks}}</b>Доработки</div>
+    <small>На сверке · {{personal.pending}} &nbsp; Исключено · {{personal.excluded}}</small>
+    {% if personal.reworks>7 %}<small>Порог 7 доработок превышен</small>{% endif %}
+  </div>
+  <h2>По мастерам</h2>
+  {% for row in reworks|sort(attribute='approved',reverse=true) %}
+  <details class="month-staff">
+    <summary>{{row.name}}<span>Зачтено · {{row.approved}}</span>
+      <small>Доработки · {{row.reworks}}{% if row.reworks>7 %} · порог превышен{% elif row.reworks>=6 %} · близко к порогу{% endif %}</small>
+    </summary>
+    <p>От взятия до приёмки · {{ ((row.minutes|sum / row.minutes|length)|round|int) ~ ' мин' if row.minutes else "нет данных" }}</p>
+    <p>Смен по графику · {{row.shifts if row.shifts is not none else 'нет совпадения по ФИО'}}{% if row.shifts %} · {{(row.approved/row.shifts)|round(1)}} ремонта за смену{% endif %}</p>
+    {% if row.departures %}<p>Возвраты из {{row.departures}} отправок месяца</p>
+    {% for d,n in row.returns.items() %}<p>За {{d}} дн. · {{(100*n/row.departures)|round(1)}}%</p>{% endfor %}{% endif %}
+    {% for event in row.cases|reverse %}<p>{{event.time}} · рама {{event.sn}} · {{event.who}} · {{event.comment}}</p>{% endfor %}
+  </details>
+  {% endfor %}
+</section>

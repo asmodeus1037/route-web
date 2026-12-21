@@ -5,11 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Цех</title>
+    {% if can_review and view=='history' %}<link rel="stylesheet" href="/static/css/shop_month.css?v=1">{% endif %}
     {% if daily %}<link rel="stylesheet" href="/static/css/shop_today.css">{% endif %}
     <link rel="stylesheet" href="/static/css/shop.css?v=3">
     <link rel="stylesheet" href="/static/css/management.css">
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
-<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=3"></head>
+<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=4"></head>
 <body class="ui ui-shop {{'phone' if role!='admin' else 'supervisor'}}" data-user="{{account}}" data-token="{{csrf}}">
     {% if role!='admin' %}{% include 'shop_phone.html' %}{% else %}
     <div class="top">
@@ -93,7 +94,9 @@
     <textarea name="note" required placeholder="Обоснование решения"></textarea><button>Сохранить решение</button></form></article>
     {% else %}<p class="card">Повторных ремонтов пока нет.</p>{% endfor %}
     {% elif view == 'history' %}
-    {% if can_review %}
+    {% if not can_review %}{% include 'shop_progress.html' %}{% else %}
+    {% include 'shop_month.html' %}
+    {% if role=='admin' %}<form class="card" method="post" action="/shop/manage">{{fields('plan')}}<input type="hidden" name="month" value="{{month}}"><label>План на {{month}}<input type="number" min="1" max="99999" name="value" required value="{{totals.plan}}"></label><button>Изменить план</button></form>{% endif %}
     <details class="card">
       <summary><strong>Расход запчастей · {{ month }}</strong> · {{ usage|sum(attribute=1) }} шт.</summary>
       <p>По дате сдачи работы, включая доработки. Мотор-колёса, контроллеры и IoT исключены.</p>
@@ -103,33 +106,6 @@
       {% else %}<p>В этом месяце расход ещё не записан.</p>{% endfor %}
     </details>
     {% endif %}
-    {% if role=='admin' %}<form class="card" method="post" action="/shop/manage">{{fields('plan')}}<input type="hidden" name="month" value="{{month}}"><label>План на {{month}}<input type="number" min="1" max="99999" name="value" required value="{{totals.plan}}"></label><button>Изменить план</button></form>{% endif %}
-    {% if not can_review %}{% include 'shop_progress.html' %}{% else %}
-    {% for title, stats in [('Вся мастерская', totals), ('Моя статистика', personal)] %}
-    <article class="card">
-        <h2>{{ title }}</h2>{% if stats.forecast is defined %}<p>Прогноз по текущему темпу · {{stats.forecast}} за месяц</p>{% endif %}
-        <p>Принято {{ stats.accepted }} · на сверке {{stats.pending}} · исключено {{stats.excluded}}</p><p>Зачтено {{ stats.approved }}{% if stats.plan %} из {{ stats.plan }} по плану{% endif %}</p>
-        {% if stats.plan %}<progress value="{{ stats.approved }}" max="{{ stats.plan }}" aria-label="Выполнение плана"></progress>
-        {% else %}<p class="meta">План не задан</p>{% endif %}
-        <p>Доработок: {{ stats.reworks }}</p>
-        {% if title == 'Моя статистика' and stats.reworks > 7 %}<p class="note">Порог 7 доработок превышен</p>{% endif %}
-    </article>
-    {% endfor %}
-    {% if can_review %}
-    {% for row in reworks %}
-    <article class="card">
-        <h2>{{ row.name }} · зачтено {{row.approved}}</h2><p>Доработки · {{ row.reworks }} · {% if row.reworks>7 %}порог превышен{% elif row.reworks>=6 %}предупреждение{% else %}в пределах нормы{% endif %}</p><p>Среднее время от взятия до приёмки · {{ ((row.minutes|sum / row.minutes|length)|round|int) if row.minutes else "—" }} мин</p>
-        <p>Смен по графику · {{row.shifts if row.shifts is not none else 'нет совпадения по ФИО'}}{% if row.shifts %} · {{(row.approved/row.shifts)|round(1)}} ремонта за смену{% endif %}</p>
-        <p>Возвраты от {{row.departures}} отправок месяца на сегодня · {% for d,n in row.returns.items() %}{{d}} дн. — {{(100*n/row.departures)|round(1) if row.departures else '—'}}{% if row.departures %}%{% endif %} {% endfor %}</p>
-        {% if row.cases|length > 7 %}<p class="note">Порог 7 доработок превышен</p>{% endif %}
-        {% for event in row.cases|reverse %}
-        <div class="past">{{ event.time }} · рама {{ event.sn }} · {{ event.who }} · {{ event.comment }}</div>
-        {% endfor %}
-    </article>
-    {% else %}
-    <p class="card">В этом месяце доработок пока нет.</p>
-    {% endfor %}
-    {% endif %}{% endif %}
     {% else %}
     {% if can_review and view in ['queue','movement'] %}
     <details class="card"><summary>+ Принять в тестовую очередь</summary>
@@ -139,7 +115,7 @@
     {% if can_review or view=='queue' or bikes|length > 1 %}
     <form class="search" method="get"  action="/shop">
         <input type="hidden" name="view" value="{{ view }}">
-        <input type="search" name="q" value="{{ query }}" placeholder="Госномер, IoT или рама" aria-label="Поиск велосипеда">
+        <input type="search" name="q" value="{{ query }}" placeholder="Госномер, IoT, рама" aria-label="Поиск велосипеда">
         <button type="submit">Найти</button>
     </form>
     {% endif %}
@@ -171,7 +147,7 @@
         {% if role=='admin' %}<a href="{{url_for('shop.source',sn=bike.sn)}}">Рабочая история рамы</a>{% endif %}
         {% if bike.hours is defined and bike.hours>0 %}<p {% if bike.hours>=48 %}style="color:#b42318;font-weight:bold"{% endif %}>В цеху {{bike.hours}} ч</p>{% endif %}
         {% if bike.reason %}<p class="note">Вывоз: {{ bike.reason }}</p>{% endif %}
-        {% if bike.info and bike.info!=bike.reason %}<p class="note">{{ bike.info }}</p>{% endif %}
+        {% if bike.info and bike.info!=bike.reason and not (bike.needed_parts and bike.info == 'Ждёт запчасть: ' ~ bike.needed_parts) %}<p class="note">{{ bike.info }}</p>{% endif %}
         {% if status=='ОЖИДАЕТ ЗАПЧАСТИ' %}
         <p>Нужно · {{bike.needed_parts or 'Уточнить у мастера'}}{% if not can_review %} · {{bike.master}}{% endif %}</p>
         {% if can_review %}<form method="post" action="/shop/parts-ready">{{fields('delivery',bike)}}
