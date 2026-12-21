@@ -220,3 +220,106 @@ class Workshop(unittest.TestCase):
             self.assertIn('из 60',body)
             self.assertIn('30%',body)
             self.assertIn('<b>8</b>Смен',body)
+
+    def test_registry_rehearsal(self):
+        import management
+        client=Mock()
+        sheet=client.open_by_key.return_value.get_worksheet_by_id.return_value
+        sheet.title='Велосипеды'
+        sheet.get.return_value=[list(management.REGISTRY_HEADERS),
+            ['FRAME','ре111р','25-0001','Монстр','Vanta','Активный','На ДС','9096','СВОБОДЕН'],
+            ['OTHER','','25-0123','','','Активный','На ДС','9999',''],
+            ['BUSY','','25-0124','','','Активный','Свободен','','РЕМОНТ']]
+        pilot=self.shop.shop_file()
+        with patch.dict(self.shop.current_app.config,SHOP_REHEARSAL=True,SHOP_CLIENT=lambda:client):
+            self.cycle()
+            self.post(action='dispatch',revision=self.bike()['revision'],value='9096')
+            self.cycle()
+            self.shop.sync_once()
+            self.shop.seed_pilot()
+            sheet.get.assert_called_once_with('A1:L')
+            self.assertEqual(len(client.mock_calls),3)
+            self.assertFalse(os.path.exists(pilot))
+            state=self.shop.load_state()
+            self.assertEqual(state['register']['FRAME'][6:9],['Свободен','','СВОБОДЕН'])
+            self.assertEqual(len(state['changes']),len(state['history']))
+            self.assertEqual(state['changes'][0]['actor'],'admin')
+            self.assertIn('BUSY',state['blocked'])
+            self.assertIn('используется',self.shop.ask_iot(state,{},'0123','замена'))
+            self.assertIn('СВОБОДЕН',self.c.get('/admin/registry/changes?q=FRAME').get_data(as_text=True))
+            self.assertIn('Журнал изменений',self.c.get('/admin/registry').get_data(as_text=True))
+            self.login('shop')
+            self.assertEqual(self.c.get('/admin/registry/changes').location,'/shop')
+        self.assertEqual(self.shop.shop_file(),pilot)
+
+    def test_registry_iot_approval(self):
+        import management
+        client=Mock()
+        sheet=client.open_by_key.return_value.get_worksheet_by_id.return_value
+        sheet.title='Велосипеды'
+        sheet.get.return_value=[list(management.REGISTRY_HEADERS),
+            ['FRAME','','25-0001','','','Активный','Свободен','','ОЖИДАЕТ РЕМОНТА']]
+        with patch.dict(self.shop.current_app.config,SHOP_REHEARSAL=True,SHOP_CLIENT=lambda:client):
+            self.login('shop')
+            self.post('take',revision=0)
+            self.post(action='iot',revision=1,note='Нет сигнала',value='25-0022')
+            self.assertEqual(management.registry_rows()[0]['IoT'],'25-0001')
+            self.login('admin')
+            self.post(action='accept',revision=2)
+            self.assertEqual(management.registry_rows()[0]['IoT'],'25-0022')
+            event=self.shop.load_state()['changes'][-1]
+            self.assertEqual(event['fields'],[['IoT','25-0001','25-0022']])
+            self.assertEqual(event['actor'],'admin')
+
+    def test_supervisor_today(self):
+        self.cycle()
+        self.login('shop_admin')
+        body=self.c.get('/shop').get_data(as_text=True)
+        self.assertIn('Зачтено сегодня <b>1</b>',body)
+        self.assertIn('1 / 240',body)
+        self.assertNotIn('/shop/arrivals',body)
+        self.assertEqual(self.c.get('/shop/arrivals').status_code,403)
+        self.assertEqual(self.c.get('/shop?view=movement').status_code,403)
+        self.assertEqual(self.post(action='intake',source='1',value='FRAME',note='ремонт').status_code,403)
+        self.post('supplies',id='b'*32,note='Краска')
+        update=dict(id='b'*32,status='Заказано',old='Новая')
+        self.assertEqual(self.post('supplies',**update).status_code,403)
+        self.assertNotIn('Изменить статус',self.c.get('/shop?view=supplies').get_data(as_text=True))
+        self.login('admin')
+        self.assertEqual(self.c.get('/shop/alerts').json['supplies'],1)
+        self.assertIn('Краска',self.c.get('/shop?view=supplies').get_data(as_text=True))
+        self.post('supplies',**update)
+        self.assertEqual(self.c.get('/shop/alerts').json['supplies'],0)
+        self.login('shop_admin')
+        self.assertIn('Заказано',self.c.get('/shop?view=supplies').get_data(as_text=True))
+
+    def test_delivery_ready(self):
+        self.start_repair()
+        self.post('wait-parts',revision=2,needed_parts='камера')
+        order=dict(received_at=self.shop.datetime.now(self.shop.MSK).isoformat(),
+                   status='Пришло',workshop_receipt=[dict(name='Камера',qty=1,article='A')])
+        with patch.dict(self.shop.current_app.config,SHOP_ORDERS=lambda:[order]):
+            state=self.shop.load_state()
+            state['bikes'].append(dict(sn='AB',status='ОЖИДАЕТ ЗАПЧАСТИ',wait_id='next'))
+            state['history'].append(dict(state['history'][-1],uid='next',sn='AB'))
+            self.assertEqual(self.shop.ready_parts(state),{'FRAME'})
+            self.assertIn('Продолжить ремонт',self.c.get('/shop?view=parts').get_data(as_text=True))
+            self.login('shop_admin')
+            self.assertIn('Запчасти приехали',self.c.get('/shop?view=parts').get_data(as_text=True))
+            self.post('parts-ready',revision=3,ready='0')
+            self.assertFalse(self.shop.ready_parts(self.shop.load_state()))
+            self.post('parts-ready',revision=4,ready='1')
+            self.login('shop')
+            self.post('take',revision=5)
+            self.assertEqual(self.bike()['status'],'РЕМОНТ')
+
+    def test_return_feed(self):
+        import shop_rehearsal
+        self.shop.load_state()
+        row=('u1',self.shop.datetime.now(self.shop.MSK),dict(serial='FRAME',iot='25-0001'),'Руль','admin','9000')
+        with patch.dict(self.shop.current_app.config,SHOP_RETURNS=lambda since:[row]):
+            shop_rehearsal.sync_returns()
+            shop_rehearsal.sync_returns()
+        self.assertEqual(self.bike()['status'],'ОЖИДАЕТ РЕМОНТА')
+        self.assertEqual(self.bike()['reason'],'Руль')
+        self.assertEqual(len(self.shop.load_state()['history']),1)

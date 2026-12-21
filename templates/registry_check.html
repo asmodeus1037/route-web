@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сверка реестра</title>
+<style>
+body{font:16px/1.5 system-ui;color:#162e46;background:#eff4f8;margin:0}
+main{max-width:1100px;margin:auto;padding:20px}a{color:#145ac4}
+section{background:white;border-radius:14px;overflow:auto;max-height:68vh}
+table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:10px;border-bottom:1px solid #dae4ed}
+th{position:sticky;top:0;background:#16314a;color:white}tr:nth-child(even){background:#f6f9fc}
+</style></head><body><main>
+<a href="{{ url_for('management.registry') }}">← Реестр</a>
+<h1>Сверка перед запуском</h1>
+{% if result %}
+<b>Уникальных рам в «Общее» — {{ result[0] }}, в «Велосипеды» — {{ result[1] }}.</b>
+<p>Замечаний — {{ result[2]|length }}. Одна рама может иметь несколько отличий. Сравнение по раме без учёта регистра. Формат номера и его принадлежность проверяйте отдельно. Данные не изменены.</p>
+<section><table><thead><tr><th>Рама</th><th>Поле или проверка</th><th>Общее / замечание</th><th>Велосипеды</th></tr></thead>
+<tbody>{% for row in result[2] %}<tr>{% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></section>
+{% else %}<p role="alert">Сверка не выполнена. Проверьте доступ, наличие данных и заголовки обеих таблиц.</p>{% endif %}
+</main></body></html>

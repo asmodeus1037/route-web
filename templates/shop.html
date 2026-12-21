@@ -5,23 +5,24 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Цех</title>
+    {% if daily %}<link rel="stylesheet" href="/static/css/shop_today.css">{% endif %}
     <link rel="stylesheet" href="/static/css/shop.css?v=3">
     <link rel="stylesheet" href="/static/css/management.css">
     <link rel="stylesheet" href="/static/css/ui.css?v=1">
-<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=2"></head>
-<body class="ui ui-shop {{'phone' if not can_review else 'supervisor'}}" data-user="{{account}}" data-token="{{csrf}}">
-    {% if not can_review %}{% include 'shop_phone.html' %}{% else %}
+<style>.shop-tabs{display:flex;flex-wrap:wrap;gap:8px}.ui-shop .card{overflow-wrap:anywhere}.ui-shop select,.ui-shop input:not([type=checkbox]){max-width:100%;box-sizing:border-box;min-height:44px}.ui-shop select{width:100%;border:1px solid #bfcee0;border-radius:10px;padding:8px;background:white;color:#142a45}.ui-shop summary{cursor:pointer;font-weight:600}.ui-shop form{margin-block:10px}</style><link rel="stylesheet" href="/static/css/shop_phone.css?v=3"></head>
+<body class="ui ui-shop {{'phone' if role!='admin' else 'supervisor'}}" data-user="{{account}}" data-token="{{csrf}}">
+    {% if role!='admin' %}{% include 'shop_phone.html' %}{% else %}
     <div class="top">
         <div>
             <h1>Мастерская</h1>
-            <div class="meta">{{ name }}{% if can_review %} · проверка{% else %} · ремонт{% endif %}</div>
+            <div class="meta">{{ name }}{% if daily %} · {{daily.date}} · МСК{% elif can_review %} · проверка{% else %} · ремонт{% endif %}</div>
         </div>
         <a href="/logout">Выйти</a>
     </div>
     {% if role == 'admin' %}
         {% set management_section = 'shop' %}{% include 'management_nav.html' %}
     {% endif %}
-    {% if pilot %}<p class="card management-pilot">Тестовая мастерская · рабочий реестр и остатки не меняются. {% if can_review %}Снимок реестра · {{snapshot or "загружается"}}. В очереди Google — {{ unsynced }}. Копия · {{backup_day or "ожидается"}}. {% if sync_error %}Повторяем отправку · {{ sync_error }}{% endif %}{% endif %}</p>{% endif %}
+    {% if config.SHOP_REHEARSAL %}<p class="card management-pilot">Репетиция · снимок от {{snapshot}}. Изменения остаются в локальной копии. {% if session.role == "admin" %}<a href="/admin/registry/changes">Журнал изменений</a>{% endif %}</p>{% elif pilot %}<p class="card management-pilot">Тестовая мастерская · рабочий реестр и остатки не меняются. {% if can_review %}Снимок реестра · {{snapshot or "загружается"}}. В очереди Google — {{ unsynced }}. Копия · {{backup_day or "ожидается"}}. {% if sync_error %}Повторяем отправку · {{ sync_error }}{% endif %}{% endif %}</p>{% endif %}
     {% endif %}
     {% for message in get_flashed_messages() %}
     <p class="card" role="status">{{ message }}</p>
@@ -30,29 +31,55 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ action }}">
     {% if b %}<input type="hidden" name="sn" value="{{ b.sn }}"><input type="hidden" name="revision" value="{{ b.revision|default(0) }}">{% endif %}
     {% endmacro %}
-    {% if can_review %}<nav class="shop-tabs" aria-label="Мастерская">
+    {% if daily %}
+    <section class="shop-day" aria-label="Сводка мастерской">
+        <div class="day-summary">
+            <div>Зачтено сегодня <b>{{daily.approved}}</b></div>
+            <div>На доработку сегодня <b>{{daily.returned}}</b></div>
+            {% if daily.pending %}<small>Ожидают решения по повтору · {{daily.pending}}</small>{% endif %}
+            <a href="/shop?view=history">План команды за месяц <strong>{{daily.month}} / {{daily.plan}}</strong>
+                <progress value="{{daily.month}}" max="{{daily.plan}}"></progress></a>
+        </div>
+        <h2>Сейчас в цеху</h2>
+        <div class="day-grid">
+        {% for key,title,status in [('review','На проверке','НА ПРОВЕРКУ'),('waiting','Ждут ремонта','ОЖИДАЕТ РЕМОНТА'),('active','В работе','РЕМОНТ'),('parts','Ждут запчастей','ОЖИДАЕТ ЗАПЧАСТИ'),('redo','На доработке','НА ДОРАБОТКУ')] %}
+            <a href="/shop?view={{key}}">{{title}}<b>{{counts.get(status,0)}}</b></a>
+        {% endfor %}
+            <a class="order-link" href="/shop?view=supplies">＋ Заказать расходники</a>
+        </div>
+    </section>
+    {% endif %}
+    {% if role=='admin' and conflicts %}<details class="card"><summary>Не попали в очередь · {{conflicts|length}}</summary>
+    {% for uid,sn in conflicts.items() %}<p>{{uid}} · {{sn}} · Проверьте раму, IoT, ДС и открытый ремонт.</p>{% endfor %}</details>{% endif %}
+    {% if ready_count %}<a class="parts-notice" href="/shop?view=parts">✓ Можно доделать · {{ready_count}} →</a>{% endif %}
+    {% if role=='admin' %}<nav class="shop-tabs" aria-label="Мастерская">
         {% if can_review %}<a href="{{ url_for('shop.home', view='review') }}" {% if view == 'review' %}aria-current="page"{% endif %}>Проверка</a>{% endif %}
         <a href="{{ url_for('shop.home', view='queue') }}" {% if view == 'queue' %}aria-current="page"{% endif %}>Очередь</a>
         <a href="{{ url_for('shop.home', view='history') }}" {% if view == 'history' %}aria-current="page"{% endif %}>{{ "Итоги" if can_review else "Статистика за месяц" }}</a>
         {% for key,title in [('mine','Мои ремонты'),('active','В ремонте'),('parts','Ждут запчастей'),('redo','Доработки')] %}
         <a href="/shop?view={{key}}" {% if view==key %}aria-current="page"{% endif %}>{{title}}</a>{% endfor %}
         {% if role=='admin' %}<a href="/shop?view=cases">Повторы · {{ pending }}</a><a href="/shop?view=movement">Перемещения</a>{% endif %}
-        {% if can_review %}<a href="/shop/arrivals">Возвраты с ДС</a>{% endif %}
-        {% if can_review and view == 'review' %}
+        {% if role=='admin' %}<a href="/shop/arrivals">Возвраты с ДС</a>{% endif %}
+        {% if can_review and view in ('review','today') %}
         <a data-alert="disposal" data-always="yes" class="shop-review-link" href="{{ url_for('management.disposal_reviews') }}">Заявки на утилизацию</a>
         {% endif %}
     </nav>{% endif %}
     {% if can_review %}
-    {% if role=='shop_admin' %}<script defer src="/static/js/shop_alerts.js"></script>{% endif %}
-    <nav class="shop-tabs"><a data-alert="iot" data-always="yes" href="/shop?view=iot">Замены IoT · {{iot_count}}</a><a data-alert="supplies" data-always="yes" href="/shop?view=supplies">Расходники · {{orders|selectattr('status','equalto','Новая')|list|length}}</a></nav>
+    {% if role=='shop_admin' %}<script defer src="/static/js/shop_alerts.js"></script>
+    {% if daily %}<nav class="shop-tabs"><a href="/shop?view=mine">Мои ремонты</a><a data-alert="disposal" data-always="yes" href="/shop/disposal-reviews">Утилизация</a></nav>{% endif %}
+    {% endif %}
+    <nav class="shop-tabs"><a data-alert="iot" data-always="yes" href="/shop?view=iot">Замены IoT · {{iot_count}}</a>
+    {% if role=='admin' %}<a data-alert="supplies" data-always="yes" href="/shop?view=supplies">Расходники · {{orders|selectattr('status','equalto','Новая')|list|length}}</a>
+    {% elif not daily %}<a href="/shop?view=supplies">Заказ расходников</a>{% endif %}</nav>
     {% elif view in ['queue','parts'] %}<a class="extra-action" href="/shop?view=supplies">＋ Заказ расходников</a>{% endif %}
-    {% if view=='supplies' %}
+    {% if daily %}{# Сводка показана над навигацией #}
+    {% elif view=='supplies' %}
     <form class="card request-form" method="post" action="/shop/supplies">
     <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{order_id}}">
     <label>Что нужно купить?<textarea name="note" required maxlength="1000" placeholder="Например, чёрные стяжки 200 мм, 2 упаковки"></textarea></label>
     <button>Отправить в закупки</button></form>
     {% for o in orders|reverse %}<article class="card"><strong>{{o.status}}</strong><div class="meta">{{o.time}} · {{o.master}}</div><p>{{o.note}}</p>
-    {% if can_review %}<form class="request-form" method="post" action="/shop/supplies"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{o.id}}"><input type="hidden" name="old" value="{{o.status}}">
+    {% if role=='admin' %}<form class="request-form" method="post" action="/shop/supplies"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{o.id}}"><input type="hidden" name="old" value="{{o.status}}">
     <select name="status" required><option value="">Изменить статус</option><option>Заказано</option><option>Получено</option><option>Отменено</option></select><button>Сохранить</button></form>{% endif %}</article>{% endfor %}
     {% elif view=='cases' and role=='admin' %}
     {% for c in cases|reverse %}
@@ -66,6 +93,16 @@
     <textarea name="note" required placeholder="Обоснование решения"></textarea><button>Сохранить решение</button></form></article>
     {% else %}<p class="card">Повторных ремонтов пока нет.</p>{% endfor %}
     {% elif view == 'history' %}
+    {% if can_review %}
+    <details class="card">
+      <summary><strong>Расход запчастей · {{ month }}</strong> · {{ usage|sum(attribute=1) }} шт.</summary>
+      <p>По дате сдачи работы, включая доработки. Мотор-колёса, контроллеры и IoT исключены.</p>
+      {% if record_only %}<p>Складские остатки не меняются.</p>{% endif %}
+      {% for part, qty in usage %}
+      <div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #dfe7ef"><span>{{ part }}</span><strong style="white-space:nowrap">{{ qty }} шт.</strong></div>
+      {% else %}<p>В этом месяце расход ещё не записан.</p>{% endfor %}
+    </details>
+    {% endif %}
     {% if role=='admin' %}<form class="card" method="post" action="/shop/manage">{{fields('plan')}}<input type="hidden" name="month" value="{{month}}"><label>План на {{month}}<input type="number" min="1" max="99999" name="value" required value="{{totals.plan}}"></label><button>Изменить план</button></form>{% endif %}
     {% if not can_review %}{% include 'shop_progress.html' %}{% else %}
     {% for title, stats in [('Вся мастерская', totals), ('Моя статистика', personal)] %}
@@ -116,9 +153,10 @@
     {% endif %}
     {% if query %}<a class="reset-filter" href="/shop?view={{view}}">← Все записи раздела</a>{% endif %}
     {% for bike in bikes %}
-    <article class="card bike-card">
+    <article class="card bike-card{% if bike.ready %} parts-arrived{% endif %}">
+        {% if bike.ready %}<strong class="parts-notice">✓ Запчасти приехали · можно доделать</strong>{% endif %}
         {% set status = bike.status %}
-        <div class="badge {% if status == 'ОЖИДАЕТ РЕМОНТА' %}wait{% elif status == 'РЕМОНТ' %}work{% elif status == 'НА ПРОВЕРКУ' %}review{% elif status == 'НА ДОРАБОТКУ' %}back{% elif status == 'ОЖИДАЕТ ЗАПЧАСТИ' %}parts{% else %}free{% endif %}">{{ {'НА ДОРАБОТКУ': 'В РЕМОНТЕ · На доработку', 'ОЖИДАЕТ ЗАПЧАСТИ': 'ЖДЁТ ЗАПЧАСТЬ'}.get(status, status) }}</div>
+        <div {% if bike.ready %}hidden style="display:none"{% endif %} class="badge {% if status == 'ОЖИДАЕТ РЕМОНТА' %}wait{% elif status == 'РЕМОНТ' %}work{% elif status == 'НА ПРОВЕРКУ' %}review{% elif status == 'НА ДОРАБОТКУ' %}back{% elif status == 'ОЖИДАЕТ ЗАПЧАСТИ' %}parts{% else %}free{% endif %}">{{ {'НА ДОРАБОТКУ': 'В РЕМОНТЕ · На доработку', 'ОЖИДАЕТ ЗАПЧАСТИ': 'ЖДЁТ ЗАПЧАСТЬ'}.get(status, status) }}</div>
         {% if not can_review %}
         <div class="bike-title"><h2>{{bike.gos or ('IoT ' ~ bike.iot if bike.iot else 'Без номера')}}</h2><span>{{bike.kind or 'Велосипед'}}</span></div>
         <div class="numbers">{% if bike.gos %}<span>IoT <b>{{bike.iot or '—'}}</b></span>{% else %}<span>Без госномера</span>{% endif %}<span>Рама <b>{{bike.sn}}</b></span></div>
@@ -134,16 +172,21 @@
         {% if bike.hours is defined and bike.hours>0 %}<p {% if bike.hours>=48 %}style="color:#b42318;font-weight:bold"{% endif %}>В цеху {{bike.hours}} ч</p>{% endif %}
         {% if bike.reason %}<p class="note">Вывоз: {{ bike.reason }}</p>{% endif %}
         {% if bike.info and bike.info!=bike.reason %}<p class="note">{{ bike.info }}</p>{% endif %}
-        {% if can_repair and status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ'] %}
+        {% if status=='ОЖИДАЕТ ЗАПЧАСТИ' %}
+        <p>Нужно · {{bike.needed_parts or 'Уточнить у мастера'}}{% if not can_review %} · {{bike.master}}{% endif %}</p>
+        {% if can_review %}<form method="post" action="/shop/parts-ready">{{fields('delivery',bike)}}
+        <button class="wide ghost" name="ready" value="{{0 if bike.ready else 1}}">{{'Ещё ждём детали' if bike.ready else 'Все запчасти приехали'}}</button></form>{% endif %}
+        {% endif %}
+        {% if can_repair and (status in ['ОЖИДАЕТ РЕМОНТА', 'НА ДОРАБОТКУ'] or (bike.ready and bike.owned)) %}
         {% if mine %}<a class="reset-filter" href="/shop?view=mine">Продолжить текущий ремонт →</a>{% else %}
         <form method="post" action="/shop/take">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
             <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="wide" type="submit">Взять в ремонт</button>
+            <button class="wide" type="submit">{{'Продолжить ремонт' if bike.ready else 'Взять в ремонт'}}</button>
         </form>{% endif %}
         {% endif %}
-        {% if can_repair and bike.owned and status in ['РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'] %}
+        {% if can_repair and bike.owned and status == 'РЕМОНТ' %}
         <form method="post" action="/shop/finish">
             <input type="hidden" name="sn" value="{{ bike.sn }}">
             <input type="hidden" name="revision" value="{{ bike.revision|default(0) }}">

@@ -19,6 +19,8 @@
     <p class="management-pilot">Тестовый режим. Заявки здесь не разрешают фактическую утилизацию и не меняют рабочий реестр.</p>
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     {% if not review_only %}
+    {% if config.SHOP_REHEARSAL %}<p class="management-card">Локальная копия листа «Велосипеды» · <a href="{{ url_for('management.registry_changes') }}">Журнал изменений</a></p>{% endif %}
+    <p><a href="{{ url_for('management.registry_check') }}">Сверить с листом «Общее» перед запуском</a></p>
     <section class="management-card">
         <form class="management-form" method="get">
             <label>Поиск по раме, госномеру или IoT <input type="search" name="q" value="{{ q }}"></label>

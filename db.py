@@ -669,6 +669,19 @@ def evacuation_original(uid):
         return row[0] if row else None
 
 
+def workshop_returns(since):
+    with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '5s'")
+        cur.execute("""
+            SELECT uid, registry_sent_at, review->'checked'->0, task->'data'->>'reason',
+                   review->>'sent_by', review->>'darks_number'
+            FROM evacuation_journal
+            WHERE registry_sent_at >= %s AND review->>'state'='sent'
+            ORDER BY registry_sent_at, uid
+        """, (since,))
+        return cur.fetchall()
+
+
 def replacement_reviews(uid=None, sent=False, archived=False):
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '8s'")

@@ -1,4 +1,5 @@
 import json
+import shop_rehearsal as rehearsal
 import logging
 import os
 import fcntl
@@ -57,6 +58,8 @@ def shop_file(pilot=None):
     if pilot is None:
         pilot = current_app.config.get('SHOP_PILOT')
     os.makedirs(folder, exist_ok=True)
+    if pilot and rehearsal.enabled():
+        return os.path.join(folder, 'shop_rehearsal.json')
     return os.path.join(folder, 'shop_pilot_standalone.json' if pilot else 'shop.json')
 
 
@@ -102,6 +105,14 @@ def standalone_pilot_state(folder):
 def load_state():
     path = shop_file()
     if not os.path.exists(path):
+        if rehearsal.enabled():
+            try:
+                state = rehearsal.initialize()
+            except Exception:
+                current_app.logger.exception('Не удалось создать снимок реестра')
+                abort(503, 'Снимок реестра недоступен. Проверьте лист «Велосипеды».')
+            save_state(state, sync=False)
+            return state
         state = standalone_pilot_state(os.path.dirname(path)) if current_app.config.get('SHOP_PILOT') else empty_state()
         save_state(state, sync=False)
         return state
@@ -118,6 +129,8 @@ def shop_lock():
 
 def save_state(state, sync=True):
     path = shop_file()
+    if rehearsal.enabled():
+        rehearsal.project(state)
     temp = path + '.tmp'
     with open(temp, 'w', encoding='utf-8') as handle:
         json.dump(state, handle, ensure_ascii=False, indent=2)
@@ -235,6 +248,22 @@ def workshop_parts():
     return list(dict.fromkeys(current_app.config.get('WORKSHOP_PARTS', []) + PARTS))
 
 
+def consumption(state, month):
+    from collections import Counter
+    counts = Counter()
+    for row in state.get('uses', []):
+        if row.get('part') in NON_STOCK_PARTS:
+            continue
+        stamp = str(row.get('time', ''))
+        if stamp[3:10] == month[5:] + '.' + month[:4] or stamp.startswith(month + '-'):
+            counts[row['part']] += row['qty']
+    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+
+
+def record_only():
+    return current_app.config.get('SHOP_PILOT') or current_app.config.get('SHOP_RECORD_ONLY', True)
+
+
 def monthly_stats(state):
     month=datetime.now(MSK).strftime('%Y-%m')
     people=statistics(state,month)
@@ -274,13 +303,63 @@ def monthly_stats(state):
     return totals,personal,list(people.values())
 
 
+def ready_parts(state):
+    waiting = [b for b in state['bikes'] if shop_status(b)=='ОЖИДАЕТ ЗАПЧАСТИ']
+    if not waiting:
+        return set()
+    def key(name):
+        return ' '.join(name.casefold().replace('ё','е').split())
+    # Allocate each received unit once, including earlier requests already completed.
+    requests = [e for e in state['history'] if e.get('needed') and e.get('uid')]
+    covered = set()
+    try:
+        orders = sorted((o for o in current_app.config['SHOP_ORDERS']()
+                         if o.get('status')=='Пришло' and o.get('received_at')),
+                        key=lambda o:o['received_at'])
+        for order in orders:
+            for item in order['workshop_receipt']:
+                qty = int(item['qty'])
+                for event in requests:
+                    if qty<=0:break
+                    if (event['uid'] not in covered and event['timestamp']<=order['received_at']
+                            and key(event['needed']) in (key(item['name']), key(item['article']))):
+                        covered.add(event['uid'])
+                        qty -= 1
+    except (OSError,ValueError,TypeError,KeyError):
+        current_app.logger.warning('Цех: не удалось сверить приход деталей')
+        covered.clear()
+    return {b['sn'] for b in waiting if b.get('parts_override',b.get('wait_id') in covered)}
+
+
+@shop_bp.post('/shop/parts-ready')
+def parts_ready():
+    if session['role'] not in REVIEWERS:abort(403)
+    with shop_lock():
+        state=load_state()
+        bike=submitted_bike(state,('ОЖИДАЕТ ЗАПЧАСТИ',))
+        if bike:
+            ready=request.form.get('ready')
+            if ready not in ('0','1'):abort(400)
+            bike['parts_override']=ready=='1'
+            bike['revision']=bike.get('revision',0)+1
+            audit(state,bike,'Ожидание деталей','Запчасти получены' if ready=='1' else 'Ещё ждём детали')
+            save_state(state)
+    return redirect('/shop?view=parts')
+
+
 @shop_bp.route('/shop')
 def home():
     with shop_lock():
         state = load_state()
     can_review = session.get('role') in REVIEWERS
     can_repair = session.get('role') in REPAIRERS
-    view = request.args.get('view') or ('review' if can_review else 'queue')
+    supervisor = session['role'] == 'shop_admin'
+    ready = ready_parts(state)
+    view = request.args.get('view') or ('today' if supervisor else 'review' if can_review else 'queue')
+    if view in ('movement','cases') and session['role'] != 'admin':
+        abort(403)
+    if view == 'today' and not can_review:
+        abort(403)
     csrf = session.get('shop_csrf')
     if not csrf:
         csrf = secrets.token_urlsafe(32)
@@ -293,9 +372,12 @@ def home():
         status = shop_status(bike)
         owned = status not in AVAILABLE and owns_bike(bike)
         if owned and status=='РЕМОНТ':mine+=1
-        if not can_review and status not in AVAILABLE and (not owned or status in ('СВОБОДЕН','НА ДС')):
+        shared = view=='parts' and status=='ОЖИДАЕТ ЗАПЧАСТИ'
+        if not can_review and not shared and status not in AVAILABLE and (not owned or status in ('СВОБОДЕН','НА ДС')):
             continue
         counts[status] = counts.get(status, 0) + 1
+        if view == 'today' or (view == 'waiting' and status != 'ОЖИДАЕТ РЕМОНТА'):
+            continue
         if not can_review and view=='queue' and not query and status not in AVAILABLE:continue
         if not can_review and view=='mine' and status not in ('РЕМОНТ','НА УТИЛИЗАЦИЮ','НА ПРОВЕРКУ'):continue
         if view=='iot' and (not can_review or not bike.get('iot_request')):continue
@@ -309,16 +391,28 @@ def home():
             continue
         blob = ' '.join(str(bike.get(key) or '') for key in ('sn', 'gos', 'iot', 'kind'))
         if query.casefold() in blob.casefold():
-            bikes.append({**bike, 'status': status, 'owned': owned})
+            bikes.append({**bike, 'status': status, 'owned': owned, 'ready':bike['sn'] in ready})
     order = {status: index for index, status in enumerate(STATUSES)}
     if view=='mine':order['РЕМОНТ']=-1
-    bikes.sort(key=lambda bike: (order.get(bike.get('status'), 9), bike.get('sn') or ''))
+    bikes.sort(key=lambda bike: (not bike['ready'],order.get(bike.get('status'), 9), bike.get('sn') or ''))
     history = {}
     for item in state.get('history') or []:
         history.setdefault(item.get('sn') or '', []).append(item)
     totals, personal, reworks = monthly_stats(state) if view == 'history' else ({}, {}, [])
     cases=list(state.get('cases',{}).values()) if session['role']=='admin' else []
     now=datetime.now(MSK)
+    daily = None
+    if view == 'today':
+        day = now.date().isoformat()
+        month = day[:7]
+        today = statistics(state, day)
+        daily = dict(date=now.strftime('%d.%m.%Y'),
+            approved=sum(p['approved'] for p in today.values()),
+            pending=sum(p['pending'] for p in today.values()),
+            returned=sum(e['new']=='НА ДОРАБОТКУ' and e['timestamp'].startswith(day)
+                         for e in state['history']),
+            month=sum(p['approved'] for p in statistics(state, month).values()),
+            plan=state.get('plans',{}).get(month,240))
     for b in bikes:
         if b.get('intake') and b['status'] not in ('СВОБОДЕН','НА ДС'):
             b['hours']=int((now-datetime.fromisoformat(b['intake'])).total_seconds()//3600)
@@ -326,8 +420,9 @@ def home():
         import calendar
         totals['forecast']=round(totals['approved']*calendar.monthrange(now.year,now.month)[1]/now.day)
     actor=session.get('account_id') or session['master_login']
-    orders=[o for o in state.get('supplies',{}).values() if can_review or o['actor']==actor]
-    return render_template('shop.html',orders=orders,order_id=secrets.token_hex(16),
+    orders=[o for o in state.get('supplies',{}).values() if session['role']=='admin' or o['actor']==actor]
+    return render_template('shop.html',daily=daily,orders=orders,order_id=secrets.token_hex(16),
+                           ready_count=len(ready),conflicts=state.get('return_conflicts',{}),
                            iot_count=sum(bool(b.get('iot_request')) for b in state['bikes']),mine=mine,snapshot=state.get('registry_snapshot'),cases=cases, pending=sum(not c.get('decision') for c in cases),
                            backup_day=state.get('backup_day'),sync_error=state.get('sync_error'),unsynced=len(pending_events(state)),
                            account=session.get('account_id') or session['master_login'],
@@ -336,7 +431,9 @@ def home():
                            csrf=csrf, can_review=can_review, can_repair=can_repair,
                            totals=totals, personal=personal, reworks=reworks if can_review else [],
                            pilot=current_app.config.get('SHOP_PILOT'),
-                           articles=current_app.config['WORKSHOP_STOCK'](current_app.config.get('SHOP_PILOT')) if can_repair and not current_app.config.get('SHOP_PILOT') else [],
+                           usage=consumption(state, now.strftime('%Y-%m')) if can_review and view=='history' else [],
+                           record_only=record_only(),
+                           articles=current_app.config['WORKSHOP_STOCK'](False) if can_repair and not record_only() else [],
                            non_stock=sorted(NON_STOCK_PARTS))
 
 
@@ -355,8 +452,10 @@ def take():
     name = session.get('display_name') or session['master_name']
     with shop_lock():
         state = load_state()
-        bike = submitted_bike(state, AVAILABLE)
+        bike = submitted_bike(state, AVAILABLE+('ОЖИДАЕТ ЗАПЧАСТИ',))
         if bike:
+            if shop_status(bike)=='ОЖИДАЕТ ЗАПЧАСТИ':
+                if bike['sn'] not in ready_parts(state) or not owns_bike(bike):abort(409)
             if busy_bike(state):
                 flash('Сначала завершите текущий ремонт или отметьте ожидание запчастей.')
                 return redirect('/shop?view=mine')
@@ -386,7 +485,8 @@ def finish():
             or bool(chosen) == no_parts):
         flash('Укажите результат ремонта и количество деталей либо отметьте «Без запчастей».')
         return redirect(url_for('shop.home', view='queue'))
-    with shop_lock(), current_app.config['WORKSHOP_STOCK_LOCK']():
+    from contextlib import nullcontext
+    with shop_lock(), (nullcontext() if record_only() else current_app.config['WORKSHOP_STOCK_LOCK']()):
         state = load_state()
         bike = submitted_bike(state, ('РЕМОНТ', 'ОЖИДАЕТ ЗАПЧАСТИ'))
         if bike:
@@ -403,12 +503,12 @@ def finish():
                     return redirect('/shop?view=mine')
             chosen_articles = {}
             totals = {}
-            available = {} if current_app.config.get('SHOP_PILOT') else {row['key']: row['qty'] for row in current_app.config['WORKSHOP_STOCK'](False)}
+            available = {} if record_only() else {row['key']: row['qty'] for row in current_app.config['WORKSHOP_STOCK'](False)}
             for part, qty in chosen.items():
                 if part in NON_STOCK_PARTS:
                     continue
                 key = request.form.get('article_' + part)
-                if current_app.config.get('SHOP_PILOT'):
+                if record_only():
                     continue
                 totals[key] = totals.get(key, 0) + qty
                 if key not in available or totals[key] > available[key]:
@@ -429,6 +529,7 @@ def finish():
                 state.setdefault('uses', []).append({
                     'time': now_text(), 'sn': bike['sn'], 'who': name, 'part': part, 'qty': qty, 'article_key': chosen_articles.get(part),
                     'repair_id': bike['repair_id'], 'attempt': bike['attempt'],
+                    'record_only': bool(record_only()), 'master_id': bike['master_id'],
                 })
             save_state(state)
     return redirect(url_for('shop.home', view='queue'))
@@ -451,6 +552,9 @@ def wait_parts():
             bike['needed_parts'] = needed
             add_event(state, bike, 'ОЖИДАЕТ ЗАПЧАСТИ', session['master_name'],
                       'Ждёт запчасть: ' + needed)
+            bike.pop('parts_override',None)
+            bike['wait_id']=state['history'][-1]['uid']
+            state['history'][-1]['needed']=needed
             save_state(state)
     return redirect(url_for('shop.home', view='queue'))
 
@@ -522,6 +626,7 @@ def pending_events(state):
 
 
 def sync_once():
+    if rehearsal.enabled():return
     path=shop_file()
     from management import disposal_path
     if not current_app.config.get('SHOP_PILOT'):return
@@ -567,11 +672,18 @@ def start_sync(app):
         with app.app_context():
             seeded=False
             while True:
+                if rehearsal.enabled():
+                    try:rehearsal.sync_returns()
+                    except Exception:app.logger.exception('Цех: приём проведённых замен')
+                    time.sleep(30)
+                    continue
                 if not seeded:
                     try:
                         seed_pilot()
                         seeded=True
                     except Exception:app.logger.exception('Цех: загрузка тестового реестра')
+                try:rehearsal.sync_returns()
+                except Exception:app.logger.exception('Цех: приём проведённых замен')
                 try:sync_once()
                 except Exception:app.logger.exception('Цех: очередь')
                 time.sleep(30)
@@ -596,10 +708,11 @@ def manage():
     go=redirect(url_for('shop.home',view=view))
     rows=[]
     source=request.form.get('source','') if action=='intake' else ''
+    if source and role!='admin':abort(403)
     if action in ('intake','accept'):
         try:
             from management import REGISTRY_HEADERS
-            registry=current_app.config['SHOP_REGISTRY']()
+            registry=[REGISTRY_HEADERS] if rehearsal.enabled() else current_app.config['SHOP_REGISTRY']()
             if tuple(registry[0][:12])!=REGISTRY_HEADERS:raise ValueError()
             rows=[list(r) for r in registry[1:]]
             if source:
@@ -614,6 +727,8 @@ def manage():
             return go
     with shop_lock():
         state=load_state()
+        if rehearsal.enabled() and action in ('intake','accept'):
+            rows=list(state['register'].values())
         if action=='plan':
             if not re.fullmatch('[1-9][0-9]{0,4}',value):abort(400)
             month=datetime.now(MSK).strftime('%Y-%m')
@@ -645,6 +760,9 @@ def manage():
                 flash('Нужны одна активная рама или IoT и причина поступления.')
                 return go
             sn,gos,iot,kind,company=found[0][:5]
+            if rehearsal.enabled() and sn in state['blocked']:
+                flash('Сначала сверьте исходный статус ремонта в реестре.')
+                return go
             from management import disposal_path,load_object
             if any(d['sn']==sn and d['state']!='rejected' for d in load_object(disposal_path()).values()):
                 flash('Утилизация на рассмотрении или уже подтверждена.')
@@ -774,7 +892,7 @@ def receipt(key):
 
 @shop_bp.get('/shop/arrivals')
 def arrivals():
-    if session.get('role') not in REVIEWERS:abort(403)
+    if session.get('role')!='admin':abort(403)
     session.setdefault('shop_csrf',secrets.token_urlsafe(32))
     try:
         moves=current_app.config['SHOP_CLIENT']().open_by_key('1s_hXPSWueMAo3W1pgLCG0eHhYKoW0uoIZ6CGWFf55VU').get_worksheet_by_id(1675856370).get('A:I')
@@ -816,6 +934,7 @@ def import_snapshot(state,rows):
 
 
 def seed_pilot():
+    if rehearsal.enabled():return
     if not current_app.config.get('SHOP_PILOT'):return
     with shop_lock():
         if load_state().get('registry_snapshot'):return
@@ -835,7 +954,8 @@ def ask_iot(state,bike,value,reason):
     if re.fullmatch('[0-9]{4}',value):value='25-'+value
     if not reason.strip() or len(reason)>1000 or not re.fullmatch('[0-9]{2}-[0-9]{4}',value):
         return 'Введите новый IoT (25-1234) и причину замены.'
-    if any(value in (b.get('iot'),b.get('iot_request')) for b in state['bikes']):
+    if (any(value in (b.get('iot'),b.get('iot_request')) for b in state['bikes']) or
+        any(normalize(value)==normalize(row[2]) for row in state.get('register',{}).values())):
         return 'Этот IoT уже используется или ожидает подтверждения.'
     bike.update(iot_request=value,iot_author=session['master_login'],iot_reason=reason.strip(),iot_time=now_text())
     audit(state,bike,'Замены IoT',f"Запрос · {bike.get('iot','—')} → {value} · {reason.strip()}")
@@ -849,7 +969,8 @@ def alerts():
     with shop_lock():state=load_state()
     return dict(iot=sum(bool(b.get('iot_request')) for b in state['bikes']),
                 disposal=sum(v['state']=='pending' for v in load_object(disposal_path()).values()),
-                supplies=sum(o['status']=='Новая' for o in state.get('supplies',{}).values()))
+                supplies=sum(o['status']=='Новая' for o in state.get('supplies',{}).values())
+                         if session.get('role')=='admin' else 0)
 
 
 @shop_bp.post('/shop/supplies')
@@ -862,7 +983,7 @@ def supplies():
         orders=state.setdefault('supplies',{})
         status=request.form.get('status')
         if status:
-            if session['role'] not in REVIEWERS:abort(403)
+            if session['role']!='admin':abort(403)
             if key not in orders or status not in ('Заказано','Получено','Отменено'):abort(400)
             if orders[key]['status']!=request.form.get('old'):abort(409)
             orders[key]['status']=status

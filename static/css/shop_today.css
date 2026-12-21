@@ -1,0 +1,14 @@
+.shop-day {margin:16px auto;max-width:900px;color:#152f4c}
+.shop-day .day-summary,.shop-day .day-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.shop-day .day-summary {background:#132f4d;color:white;border-radius:20px;padding:20px;gap:18px;font-size:15px}
+.shop-day b {display:block;font-size:30px;line-height:1.25;margin-top:5px}
+.shop-day .day-summary b {color:#81ebd2}
+.shop-day .day-summary small,.shop-day .day-summary a {grid-column:1/-1;color:white;text-decoration:none}
+.shop-day strong {float:right}
+.shop-day progress {width:100%;height:12px;accent-color:#38d3af;display:block;margin-top:8px}
+.shop-day h2 {font-size:19px;margin:18px 0 10px}
+.shop-day .day-grid a {display:flex;flex-direction:column;justify-content:center;text-decoration:none;color:#183554;background:white;border:1px solid #d5e0ed;border-radius:16px;padding:14px;overflow-wrap:anywhere}
+.shop-day .day-grid a:first-child {background:#e5f1ff;color:#154cb4;border-color:#aacffc}
+.shop-day .day-grid a.order-link {background:#08634f;color:white;font-weight:700}
+.shop-day .day-grid a:hover {box-shadow:0 3px 12px #16375520}
+@media(min-width:650px){.shop-day .day-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}

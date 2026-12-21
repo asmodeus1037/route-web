@@ -91,6 +91,8 @@ operation_journal = OperationJournal(CACHE_DIR)
 
 app.config['MANAGEMENT_DATA_DIR'] = CACHE_DIR
 app.config['SHOP_PILOT'] = True
+app.config['SHOP_REHEARSAL'] = os.environ.get('ROUTE_WORKSHOP_REHEARSAL') == '1'
+app.config['SHOP_RECORD_ONLY'] = True
 
 
 def field_masters():
@@ -6014,6 +6016,15 @@ def management_registry_values():
 
 
 app.config['MANAGEMENT_REGISTRY_ROWS'] = management_registry_values
+def registry_comparison_sources():
+    from shop_sheets import BOOK
+    client = get_gspread_client()
+    target = client.open_by_key(BOOK).get_worksheet_by_id(0)
+    if target.title != 'Велосипеды':
+        raise ValueError('Изменилось название листа реестра')
+    return target.get('A1:L'), client.open_by_key(IOT_SOURCE_SHEET_ID).worksheet('Общее').get('A1:H')
+
+app.config['REGISTRY_COMPARISON'] = registry_comparison_sources
 app.config['SHOP_CLIENT'] = get_gspread_client
 app.config['SHOP_REGISTRY'] = lambda: get_gspread_client().open_by_key('18K6wPDYezCJkFYSn70_GZuWjgm8P6x485rdD50PNoBI').get_worksheet_by_id(1777563928).get('A1:P')
 
@@ -8604,6 +8615,9 @@ def load_purchase_orders():
         raise ValueError('Историю закупок не удалось прочитать. Создание заказа остановлено.')
     return data['orders']
 
+app.config['SHOP_ORDERS'] = load_purchase_orders
+app.config['SHOP_RETURNS'] = db.workshop_returns
+
 def save_purchase_orders(orders):
     temporary = PURCHASE_ORDERS + '.tmp'
     _write_json(temporary, {'orders': orders})
@@ -8962,6 +8976,7 @@ def api_purchase_order_update(order_id):
             order['items'] = items
             if status == 'Пришло':
                 order['workshop_receipt'] = items
+                order['received_at'] = get_msk_now().isoformat()
             elif status == 'Отменён':
                 order.pop('workshop_receipt', None)
         order['revision'] = order.get('revision', 0) + 1

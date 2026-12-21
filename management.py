@@ -205,15 +205,88 @@ def edit_account(login):
     return redirect(back)
 
 
+import shop_rehearsal as rehearsal
+
 def disposal_path():
+    if rehearsal.enabled():
+        return directory() / 'rehearsal_disposals.json'
     return directory() / 'pilot_disposals.json'
 
 
 def registry_rows():
+    if rehearsal.enabled():
+        return [dict(zip(REGISTRY_HEADERS, r)) for r in rehearsal.snapshot()['register'].values()]
     rows = current_app.config['MANAGEMENT_REGISTRY_ROWS']()
     if not rows or tuple(rows[0][:len(REGISTRY_HEADERS)]) != REGISTRY_HEADERS:
         raise ValueError('Не совпали заголовки реестра')
     return [dict(zip(REGISTRY_HEADERS, row)) for row in rows[1:] if row and row[0]]
+
+
+def compare_registry(target, source):
+    from collections import defaultdict
+    fields = ('Рама', 'Госномер', 'IoT', 'Учёт', 'Место', 'Ремонт')
+    if not target or tuple(target[0][:12]) != REGISTRY_HEADERS or not source or source[0][:8] != [
+            'S/N','IoT','Гос','Тип велосипеда','Статус учёта','Статус локации','Тех.статус (импорт)','Статус ремонта']:
+        raise ValueError('Изменились заголовки')
+    issues = []
+    def index(rows, columns, label):
+        result = defaultdict(list)
+        used = defaultdict(list)
+        for n, row in enumerate(rows[1:], 2):
+            if not any(row):
+                continue
+            values = [str(row[i]).strip().upper() if i < len(row) else '' for i in columns]
+            sn = values[0]
+            if not sn or sn.startswith('TEST-'):
+                issues.append((sn or '—', label + ' · строка ' + str(n), 'Проверить раму', ''))
+                continue
+            result[sn].append(values)
+            if values[3] == 'АКТИВНЫЙ':
+                for i in (1, 2):
+                    if values[i]:
+                        used[i, values[i]].append(sn)
+        for (i, value), frames in used.items():
+            if len(set(frames)) > 1:
+                issues.append((' / '.join(frames), label + ' · повтор ' + fields[i], value, ''))
+        if not result:
+            raise ValueError('Пустой реестр')
+        return result
+    old = index(source, [0,2,1,4,5,7], 'Общее')
+    new = index(target, [0,1,2,5,6,8], 'Велосипеды')
+    for sn in sorted(old.keys() | new.keys()):
+        a, b = old.get(sn, []), new.get(sn, [])
+        if len(a) != 1 or len(b) != 1:
+            issues.append((sn, 'Количество строк', len(a), len(b)))
+            continue
+        for i, field in enumerate(fields):
+            if a[0][i] != b[0][i]:
+                issues.append((sn, field, a[0][i] or '—', b[0][i] or '—'))
+    return len(old), len(new), issues
+
+
+@management_bp.get('/admin/registry/check')
+def registry_check():
+    if session.get('role') != 'admin':
+        abort(403)
+    try:
+        result = compare_registry(*current_app.config['REGISTRY_COMPARISON']())
+    except Exception as exc:
+        current_app.logger.warning('Сверка реестра: %s', type(exc).__name__)
+        return render_template('registry_check.html', result=None), 503
+    return render_template('registry_check.html', result=result)
+
+
+@management_bp.get('/admin/registry/changes')
+def registry_changes():
+    if not rehearsal.enabled():
+        abort(404)
+    state = rehearsal.snapshot()
+    q = request.args.get('q', '').strip()
+    matches = [e for e in reversed(state['changes']) if not q or
+               any(q.casefold() in str(e[k]).casefold() for k in ('sn','who','actor','action','repair','fields','comment'))]
+    page = max(1, min((len(matches)+49)//50, request.args.get('page',1,type=int)))
+    return render_template('registry_changes.html', events=matches[(page-1)*50:page*50],
+                           page=page, total=len(matches), q=q, blocked=state['blocked'], date=state['registry_snapshot'])
 
 
 @management_bp.get('/admin/registry')
@@ -289,7 +362,7 @@ def store_disposal(sn,back,repair_id=None):
             flash('Заявка на эту раму уже есть.')
             return redirect(back)
         key = secrets.token_hex(16)
-        photos = folder / 'pilot_disposal_photos'
+        photos = folder / ('rehearsal_photos' if rehearsal.enabled() else 'pilot_disposal_photos')
         photos.mkdir(exist_ok=True)
         with (photos / key).open('xb') as handle:
             handle.write(data)
@@ -335,4 +408,5 @@ def disposal_photo(key):
     item = load_object(disposal_path()).get(key)
     if not item:
         abort(404)
-    return send_file(directory() / 'pilot_disposal_photos' / item['id'], mimetype=item['mime'], max_age=0)
+    folder = 'rehearsal_photos' if rehearsal.enabled() else 'pilot_disposal_photos'
+    return send_file(directory() / folder / item['id'], mimetype=item['mime'], max_age=0)

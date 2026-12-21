@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Журнал изменений мастерской</title>
+<link rel="stylesheet" href="/static/css/management.css">
+<style>main{max-width:950px;margin:auto;padding:14px;overflow-wrap:anywhere}article,form{padding:16px;background:white;border-radius:12px;margin:12px 0}input,button{padding:10px;max-width:100%;box-sizing:border-box}small{color:#475569}strong{color:#08634b}p{line-height:1.45}</style></head>
+<body class="management-body"><main>
+<a href="/admin/registry">← Реестр</a> · <a href="/shop">Мастерская</a>
+<h1>Журнал изменений</h1>
+Локальная копия от {{date}} МСК · запись в Google отключена
+{% if blocked %}<details><summary>Требуют сверки перед приёмом · {{blocked|length}}</summary>
+{% for sn,status in blocked.items() %}<p>{{sn}} · {{status}}</p>{% endfor %}</details>{% endif %}
+<form><label>Рама, IoT, сотрудник или действие <input type="search" name="q" value="{{q}}"></label> <button>Найти</button></form>
+Событий · {{total}}
+{% for e in events %}
+<article><small>{{e.time[:10]}} · {{e.time[11:19]}} МСК · {{e.who}} ({{e.actor}})</small>
+<h3>{{e.sn or 'Мастерская'}} · {{e.action}}</h3>
+{% for field,old,new in e.fields %}<p>{{field}} · {{old or '—'}} → <strong>{{new or '—'}}</strong></p>{% endfor %}
+{% if e.comment %}<p>{{e.comment}}</p>{% endif %}
+{% if e.parts %}<p>Запчасти · {{e.parts}}</p>{% endif %}
+{% if e.repair %}<a href="{{url_for('management.registry_changes',q=e.repair)}}">История ремонта</a>{% endif %}</article>
+{% else %}<p>Нет событий по этому запросу.</p>{% endfor %}
+{% if page>1 %}<a href="{{url_for('management.registry_changes',q=q,page=page-1)}}">← Новее</a>{% endif %}
+{% if total>page*50 %}<a href="{{url_for('management.registry_changes',q=q,page=page+1)}}">Ранее →</a>{% endif %}
+</main></body></html>
