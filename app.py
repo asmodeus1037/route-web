@@ -101,7 +101,7 @@ def field_masters():
         if entry.get('role', 'master') == 'master'
     ))
 
-BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.tech"
+BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.dev"
 BOT_HOOK_KEY = os.environ.get("BOT_HOOK_KEY", "velobot-route")
 XDEVICE_URL = "https://app.xdevice.ru/api/v1/objects"
 XDEVICE_TTL = 3600
@@ -6118,6 +6118,7 @@ def restrict_workshop_accounts():
 
 @app.after_request
 def no_store_master_pages(response):
+    response.headers['X-Route-Domain'] = 'dev'
     if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry', '/admin/field-schedule', '/login')):
         response.headers['Cache-Control'] = 'no-store'
     return response
