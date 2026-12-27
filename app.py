@@ -10841,6 +10841,8 @@ ensure_queue_thread()
 
 import phone_sync
 phone_sync.install(sys.modules[__name__])
+import bike_passport
+bike_passport.install(sys.modules[__name__])
 
 if __name__ == "__main__":
     logger.info("🚀 Запуск приложения...")
