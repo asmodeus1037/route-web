@@ -113,15 +113,21 @@ def start(site):
         while True:
             try:
                 if not books:
-                    client=site.get_gspread_client()
+                    import gspread
+                    client=gspread.service_account(filename=site.CREDENTIALS_FILE,
+                        scopes=['https://www.googleapis.com/auth/spreadsheets'])
                     books=[client.open_by_key(k) for k in (site.IOT_VEHICLES_SHEET_ID,site.IOT_SOURCE_SHEET_ID)]
                 changes,warnings=sync(*books,apply=True)
                 if changes:
                     logging.info('Removal reasons attempted J rows %s',list(changes))
             except Exception as exc:
-                logging.error('Removal reasons check: %s',type(exc).__name__)
+                import traceback
+                location=next((x.lineno for x in reversed(traceback.extract_tb(exc.__traceback__)) if x.filename==__file__),0)
+                code=getattr(getattr(exc,'response',None),'status_code','')
+                info=f'{type(exc).__name__} {code} · {location}'
+                logging.error('Removal reasons check: %s',info)
                 books=None
-                warnings=['Нет подтверждения записи причин в реестр. Повтор через 2 минуты.']
+                warnings=['Нет подтверждения записи причин в реестр. Повтор через 2 минуты. '+info]
             status={'warnings':warnings,'checked':time.time()}
             time.sleep(120)
     threading.Thread(target=run,daemon=True,name='removal-reasons').start()
