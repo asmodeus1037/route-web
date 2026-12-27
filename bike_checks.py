@@ -32,8 +32,14 @@ def describe(b):
 
 
 class Fleet:
-    def __init__(self, site, history_only=False):
+    def __init__(self, site, history_only=False, search_only=False):
         self.site = site
+        if search_only:
+            self.base = [self.bike(b['serial'],b['gos'],b['iot'],b['address'],b['dark'])
+                         for b in site.replacement_inventory(force=False)[0].values()]
+            if not any(b[0] for b in self.base):
+                raise Refused('База не загрузилась. Повторите поиск.')
+            return
         book = site.get_gspread_client().open_by_key(site.IOT_VEHICLES_SHEET_ID)
         self.sheet = book.worksheet('КОРРЕКТИРОВКИ ВЕЛО')
         self.rows = self.sheet.get('A:M')
@@ -79,11 +85,16 @@ class Fleet:
         return [frame(serial), self.site.replacement_plate(gos),
                 self.site.ensure_iot_prefix(self.site.normalize_iot(iot)), address, dark]
 
-    def find(self, query):
+    def matches(self, query):
         keys = self.bike(query,query,query)
-        matches = [b for b in self.base if any(k and k==v for k,v in zip(keys,b))]
+        return [b for b in self.base if any(k and k==v for k,v in zip(keys,b))]
+
+    def find(self, query):
+        matches = self.matches(query)
+        if not matches:
+            raise Refused('В текущей базе совпадений нет. Проверьте раму или IoT.')
         if len(matches)!=1 or not matches[0][0]:
-            raise Refused('Нужен один велосипед. Уточните номер рамы.')
+            raise Refused('Нет однозначной рамы. Проверьте данные в базе.')
         return matches[0]
 
     def check(self, bike, key='', supply=False):
@@ -165,6 +176,21 @@ def validate_supply(site, rows, key):
 
 def install(site):
     app = site.app
+    archive = {}
+
+    def past_plates(plate):
+        if time.monotonic() >= archive.get('until',0):
+            book = site.get_gspread_client().open_by_key(site.IOT_VEHICLES_SHEET_ID)
+            rows = book.values_get("'ПОСТАВКА/ВЫВОЗ вело'!A:I").get('values',[])
+            if not rows or rows[0][4:6]!=['S/N','ГОС после поставки']:
+                raise ValueError('Изменились столбцы актов')
+            lookup = {}
+            for row in rows[1:]:
+                r = fields(row,9)
+                if r[8].upper()=='ОБРАБОТАНО' and r[4] and r[5]:
+                    lookup.setdefault(site.replacement_plate(r[5]),{})[frame(r[4])] = r[:2]
+            archive.update(lookup=lookup,until=time.monotonic()+120)
+        return archive['lookup'].get(plate,{})
 
     @app.context_processor
     def correction_alert():
@@ -186,8 +212,35 @@ def install(site):
         signer = URLSafeTimedSerializer(app.secret_key, salt=KIND)
         journal = site.operation_journal
         history, error, old, preview, token = [], '', None, None, ''
+        options = []
+        step = form.get('step')
+        def page():
+            return render_template('corrections.html',history=history,error=error,old=old,
+                preview=preview,token=token,types=TYPES,csrf=csrf,actor=actor,management_section='changes',
+                options=options,step=step,partial=request.args.get('history')=='1')
         try:
-            step = form.get('step')
+            if request.method=='GET' and request.args.get('history')!='1':
+                return page()
+            if step=='search':
+                query = form.get('q','').strip()
+                if not query:
+                    raise Refused('Введите госномер, раму или IoT.')
+                fleet = Fleet(site,search_only=True)
+                matches = fleet.matches(query)
+                if len(matches)>1:
+                    error = f'Найдено велосипедов: {len(matches)}. Сверьте номер рамы.'
+                    options = [(b,None) for b in matches]
+                elif not matches and valid_plate(site.replacement_plate(query)):
+                    error = 'В текущей базе этот госномер не найден. Проверьте раму или IoT.'
+                    try:
+                        past = past_plates(site.replacement_plate(query))
+                        options = [(b,past[b[0]]) for b in fleet.base if b[0] in past]
+                    except Exception:
+                        site.logger.exception('История номеров недоступна')
+                        error += ' История поставок временно недоступна.'
+                else:
+                    old = fleet.find(query)
+                return page()
             lock = site.data_file_lock('document-log') if step in ('send','retry') else nullcontext()
             with lock:
                 fleet = Fleet(site, history_only=not step)
@@ -206,9 +259,7 @@ def install(site):
                 for key, body, _ in journal.pending(KIND,due=False):
                     if key+':1' not in fleet.markers:
                         history.insert(0,dict(local=body, retry=key))
-                if step=='search':
-                    old = fleet.find(form.get('q','').strip())
-                elif step in ('preview','send','retry'):
+                if step in ('preview','send','retry'):
                     if step=='preview':
                         old = fleet.find(form['sn'])
                         key = 'corr-'+secrets.token_hex(16)
@@ -245,6 +296,6 @@ def install(site):
             error = 'Подтверждение устарело. Повторите проверку.'
         except Exception:
             site.logger.exception('Сверка корректировок')
-            error = 'Нет подтверждения от таблицы. Обновите историю перед повтором.'
-        return render_template('corrections.html', **dict(history=history, error=error, old=old,
-            preview=preview, token=token, types=TYPES, csrf=csrf, actor=actor, management_section='changes'))
+            error = ('Не удалось загрузить данные. Повторите поиск.' if step=='search' else
+                     'Нет подтверждения от таблицы. Обновите историю перед повтором.')
+        return page()

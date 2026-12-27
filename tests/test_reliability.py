@@ -115,6 +115,29 @@ class ReliabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'не завершена'):
             check(a,[row],'k')
 
+    def test_correction_search_old_plate(self):
+        a = self.site
+        base,_ = self.fleet_fixture()
+        client = a.app.test_client()
+        self.stack.enter_context(patch.object(a,'active_accounts',return_value={'owner':{'role':'admin'}}))
+        with client.session_transaction() as s:
+            s.update(authenticated=True,master_login='owner',role='admin',management_csrf='abc')
+        path='/admin/corrections'
+        book=a.get_gspread_client.return_value.open_by_key.return_value
+        book.values_get.return_value={'values':[
+            ['','','','','S/N','ГОС после поставки'],['10.06.2026','Вывоз','','','123','РЕ371Р','','','ОБРАБОТАНО']]}
+        def find(q):
+            return client.post(path,data=dict(step='search',csrf='abc',q=q)).get_data(as_text=True)
+        self.assertIn('Найти',client.get(path).get_data(as_text=True))
+        self.assertIn('Сейчас',find('ре123р'))
+        book.values_get.assert_not_called()
+        self.assertIn('Открыть по раме',find('ре371р'))
+        self.assertIn('не найден',find('ре999р'))
+        base[2]['gos']='РЕ123Р'
+        self.assertIn('Найдено велосипедов: 2',find('ре123р'))
+        book.worksheet.assert_not_called()
+        self.assertEqual(client.get(path+'?history=1').status_code,200)
+
     def test_correction_flow(self):
         import re
         a = self.site

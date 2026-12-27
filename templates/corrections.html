@@ -1,3 +1,5 @@
+{% macro stepfield(s) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="{{ s }}">{% endmacro %}
+{% if not partial %}
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Корректировка вело</title>
 <link rel="stylesheet" href="/static/css/management.css">
@@ -10,10 +12,17 @@ button{color:white;background:#1556c7;cursor:pointer}label{display:grid;gap:4px;
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
 </style><body>
 {% include 'management_nav.html' %}
-{% macro step(s) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="{{ s }}">{% endmacro %}
+{% set step = stepfield %}
 <h1>Корректировка вело</h1>
 <form method="post">{{ step('search') }}<input required name="q" placeholder="Рама, госномер или IoT" value="{{ request.form.get('q','') }}"> <button>Найти</button></form>
 {% if error %}<article class="bad" role="alert">{{ error }}</article>{% endif %}
+{% for b,record in options %}
+<article>{% if record %}<strong>История · {{ record[1] }} от {{ record[0] }}</strong>
+<p>В этом акте у рамы был указанный номер. Перед изменением сверьте раму на велосипеде.</p>{% endif %}
+<b>Сейчас · {{ b[1] or 'Без номера' }} · {{ b[2] or 'Без IoT' }}</b>
+<p>Рама {{ b[0] }} · {{ b[4] }} {{ b[3] }}</p>
+{% if b[0] %}<form method="post">{{ stepfield('search') }}<input type="hidden" name="q" value="{{ b[0] }}"><button>Открыть по раме</button></form>{% endif %}</article>
+{% endfor %}
 {% if old %}
 <section><b>Рама {{ old[0] }}</b> · {{ old[4] }} {{ old[3] }}
 <p>Сейчас · {{ old[1] or 'Без номера' }} / {{ old[2] or 'Без IoT' }}</p>
@@ -41,15 +50,32 @@ action.onchange=toggle;toggle()
 {% endif %}</form></section>{% endif %}
 <h2>История · <a href="/admin/corrections">Обновить</a></h2>
 <p>Последние 30 строк и все незавершённые. Обработка выполняется в таблице.</p>
+<script>
+document.addEventListener('submit',e=>{
+ const btn=e.target.querySelector('button');
+ if(btn){btn.disabled=true;btn.textContent=e.target.elements.namedItem('step').value==='search'?'Ищем…':'Проверяем…'}
+});
+window.addEventListener('pageshow',e=>{if(e.persisted)location.replace('/admin/corrections')});
+</script>
+{% if request.method=='GET' %}
+<div id="history">Загружаем историю…</div>
+<script>
+fetch('/admin/corrections?history=1',{cache:'no-store'}).then(r=>{
+ if(!r.ok||r.redirected)throw Error();return r.text()
+}).then(html=>document.querySelector('#history').innerHTML=html)
+.catch(()=>document.querySelector('#history').textContent='Не удалось загрузить историю. Обновите страницу.');
+</script>
+{% elif not history %}<a href="/admin/corrections">Показать историю</a>{% endif %}
+{% elif error %}<article class="bad">{{ error }}</article>{% endif %}
 {% for h in history %}{% set p=h.local %}
 {% if h.retry %}
 <article class="bad">Запись не подтверждена · {{ p.old[0] }} · {{ p.action }} · {{ p.actor }} · {{ p.date }}
 <p>{{ p.old[1:3]|join(' / ') }} → {{ p.after[1:3]|join(' / ') }} · {{ p.reason }}</p>
-{% if p.actor==actor %}<form method="post">{{ step('retry') }}<input type="hidden" name="key" value="{{ h.retry }}"><button>Сверить и повторить</button></form>{% endif %}</article>
+{% if p.actor==actor %}<form method="post" action="/admin/corrections">{{ stepfield('retry') }}<input type="hidden" name="key" value="{{ h.retry }}"><button>Сверить и повторить</button></form>{% endif %}</article>
 {% else %}{% set r=h.row %}
 <article class="{{ 'good' if h.final else ('bad' if h.late or r[9] and r[9]!='МОЖНО ОБРАБОТАТЬ' else 'warn') }}">
 <b>{{ r[2] }} · {{ r[1] }}</b> — {{ r[9] or 'Ожидает обработки' }} {% if h.late %} · Более 15 минут{% endif %}
 <small>{{ p.date if p else r[0] }} · {{ p.actor if p else 'Таблица' }} · {{ r[12] }}</small>
 {% if p %}{{ p.old[1:3]|join(' / ') }} → {{ p.after[1:3]|join(' / ') }}{% else %}{{ r[3] }} {{ r[4] }}{% endif %} · {{ r[5] }}
 {% if not h.final %}<div>{{ r[10] }} {{ r[11] }}</div>{% endif %}
-</article>{% endif %}{% endfor %}</body></html>
+</article>{% endif %}{% endfor %}{% if not partial %}</body></html>{% endif %}
