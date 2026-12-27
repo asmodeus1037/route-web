@@ -27,3 +27,8 @@
     </div>
 </nav>
 <script defer src="/static/js/shop_alerts.js"></script>
+
+{% if session.role=='admin' %}
+<div role="status" id="removal-alert" hidden style="background:#fff1df;color:#753500;padding:12px;border-radius:10px;overflow-wrap:anywhere;margin:8px 0"></div>
+<script defer src="/static/js/removal_alert.js"></script>
+{% endif %}

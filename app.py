@@ -10835,6 +10835,21 @@ def api_iot_flash():
 # ============================================================
 # ЗАПУСК
 # ============================================================
+import removal_reasons
+removal_reasons.start(sys.modules[__name__])
+
+
+@app.get('/admin/removal-reasons')
+@login_required
+def reason_status():
+    if session.get('role') != 'admin':
+        abort(403)
+    result = removal_reasons.status
+    if result['checked'] and time.time() - result['checked'] > 360:
+        result = {**result, 'warnings':['Сверка причин задерживается'] + result['warnings']}
+    return jsonify(result), 200, {'Cache-Control':'no-store'}
+
+
 from shop import start_sync
 start_sync(app)
 ensure_queue_thread()
