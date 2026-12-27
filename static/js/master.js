@@ -355,6 +355,13 @@ function renderOutboxBar() {
         + (waiting ? 'Ждут подтверждения сервера: ' + waiting + '. ' : '')
         + (review ? 'Нужна сверка: ' + review + '.' : '') : '';
     if (items.length) {
+        items.forEach(function(item) {
+            if (!item.error) return;
+            var detail = document.createElement('div');
+            detail.style.color = item.needsReview ? '#9a1427' : '#654300';
+            detail.textContent = (item.needsReview ? 'Сверка · ' : 'Повтор · ') + item.uid + ' · ' + item.error;
+            bar.appendChild(detail);
+        });
         var exportButton = document.createElement('button');
         exportButton.type = 'button';
         exportButton.className = 'btn btn-reset';
@@ -430,33 +437,52 @@ async function flushOutbox() {
     try {
         while (navigator.onLine) {
             var item = masterOutbox().find(function(entry) {
-                return !entry.needsReview && !attempted.has(entry.id);
+                return (!entry.needsReview || !entry.reviewChecked) && !attempted.has(entry.id);
             });
             if (!item) break;
             attempted.add(item.id);
             var controller = new AbortController();
-            var timeout = setTimeout(function() { controller.abort(); }, 12000);
+            var timeout = setTimeout(function() { controller.abort(); }, 30000);
             try {
                 var opts = { method: item.method || 'POST', credentials: 'same-origin', signal: controller.signal,
                     headers: { 'X-Operation-ID': String(item.id) } };
+                if (!item.receiptVersion || item.needsReview) opts.headers['X-Phone-Legacy'] = '1';
+                if (item.needsReview) opts.headers['X-Phone-Review'] = '1';
+                if (item.networkCode) opts.headers['X-Phone-Error'] = item.networkCode;
                 if (item.body) {
                     opts.body = item.body;
                     opts.headers['Content-Type'] = item.contentType || 'application/x-www-form-urlencoded';
                 }
-                var response = await fetch(item.url, opts);
+                var target = new URL(item.url, location.href);
+                if (target.origin === 'https://route-web-dzufear.waw0.amvera.tech') target.host = location.host;
+                if (target.origin !== location.origin || !target.pathname.startsWith('/master/')) throw new Error('address');
+                var response = await fetch(target.href, opts);
+                if (response.redirected && new URL(response.url).pathname === '/login') throw new Error('login');
+                if (!response.ok && response.status >= 500) throw new Error('HTTP ' + response.status);
                 var data = await readJsonResponse(response);
                 var pending = readOutbox();
                 var saved = pending.find(function(action) { return action.id === item.id; });
-                if (saved && data && data.success === true) {
+                if (saved && response.ok && data && data.success === true) {
                     writeOutbox(pending.filter(function(action) { return action.id !== item.id; }));
                     accepted += 1;
                 } else if (saved && data && data.error) {
                     saved.error = data.error;
                     saved.needsReview = data.needs_review === true;
+                    saved.reviewChecked = saved.needsReview;
                     writeOutbox(pending);
-                }
+                } else if (saved) throw new Error('HTTP ' + response.status);
             } catch (error) {
-                // Keep the result and continue with the next operation.
+                var retry = readOutbox();
+                var failed = retry.find(function(action) { return action.id === item.id; });
+                if (failed) {
+                    var code = controller.signal.aborted ? 'timeout' : error.message;
+                    var reasons = {timeout:'Нет ответа за 30 секунд',login:'Войдите снова в этой вкладке',
+                        address:'Проверьте адрес сервиса','not json':'Сервер вернул страницу вместо подтверждения'};
+                    failed.networkCode = Object.hasOwn(reasons,code) || /^HTTP \d+$/.test(code) ? code : 'network';
+                    failed.error = (reasons[code] || (failed.networkCode === 'network' ? 'Нет связи с сервером' : code))
+                        + ' · ' + new Date().toLocaleString('ru-RU');
+                    writeOutbox(retry);
+                }
             } finally {
                 clearTimeout(timeout);
             }
@@ -476,6 +502,7 @@ function sendOrQueue(opts) {
     })) return true;
     try {
         items.push(Object.assign({}, opts, {
+            receiptVersion: 1,
             master: master,
             id: Date.now() + '-' + Math.random().toString(16).slice(2)
         }));

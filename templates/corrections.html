@@ -1,0 +1,55 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Корректировка вело</title>
+<link rel="stylesheet" href="/static/css/management.css">
+<style>
+body{background:#f2f6fa;color:#142941;font:16px/1.5 system-ui;margin:16px auto;padding:0 12px;max-width:1120px}
+article,section{background:white;border:1px solid #d5e0eb;border-radius:16px;padding:18px;margin:12px 0;overflow-wrap:anywhere}
+input,select,button,textarea{font:inherit;padding:11px;border:1px solid #bdd0df;border-radius:10px;box-sizing:border-box;max-width:100%}
+button{color:white;background:#1556c7;cursor:pointer}label{display:grid;gap:4px;margin:12px 0}label[hidden]{display:none}
+.warn{background:#fff3dc}.bad{background:#ffe5e6;color:#872331}.good{color:#116544}small{display:block;color:#54647a}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+</style><body>
+{% include 'management_nav.html' %}
+{% macro step(s) %}<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="{{ s }}">{% endmacro %}
+<h1>Корректировка вело</h1>
+<form method="post">{{ step('search') }}<input required name="q" placeholder="Рама, госномер или IoT" value="{{ request.form.get('q','') }}"> <button>Найти</button></form>
+{% if error %}<article class="bad" role="alert">{{ error }}</article>{% endif %}
+{% if old %}
+<section><b>Рама {{ old[0] }}</b> · {{ old[4] }} {{ old[3] }}
+<p>Сейчас · {{ old[1] or 'Без номера' }} / {{ old[2] or 'Без IoT' }}</p>
+<form method="post">
+{% if preview %}
+{{ step('send') }}<input type="hidden" name="token" value="{{ token }}">
+<b>После обработки · {{ preview.after[1] or 'Без номера' }} / {{ preview.after[2] or 'Без IoT' }}</b>
+<p>{{ preview.reason }}</p><button>Отправить в таблицу</button> <a href="/admin/corrections">Отменить</a>
+{% else %}
+{{ step('preview') }}<input type="hidden" name="sn" value="{{ old[0] }}">
+<label>Действие<select name="action" id="action">{% for t in types %}<option {% if request.form.get('action')==t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<div class="grid">{% for name, title in [('iot','Новый IoT'),('gos','Новый госномер')] %}
+<label>{{ title }}<input id="{{ name }}" name="{{ name }}" value="{{ request.form.get(name,'') }}"></label>{% endfor %}</div>
+<label>Причина изменения<textarea required name="reason" maxlength="500">{{ request.form.get('reason','') }}</textarea></label>
+<button>Проверить изменения</button>
+<script>
+const action=document.querySelector('#action');
+function toggle(){for(const id of ['iot','gos']){
+ const field=document.getElementById(id);
+ field.disabled=field.parentElement.hidden=!(id==='iot'?[0,3]:[2,3]).includes(action.selectedIndex);
+ field.required=!field.disabled;
+}}
+action.onchange=toggle;toggle()
+</script>
+{% endif %}</form></section>{% endif %}
+<h2>История · <a href="/admin/corrections">Обновить</a></h2>
+<p>Последние 30 строк и все незавершённые. Обработка выполняется в таблице.</p>
+{% for h in history %}{% set p=h.local %}
+{% if h.retry %}
+<article class="bad">Запись не подтверждена · {{ p.old[0] }} · {{ p.action }} · {{ p.actor }} · {{ p.date }}
+<p>{{ p.old[1:3]|join(' / ') }} → {{ p.after[1:3]|join(' / ') }} · {{ p.reason }}</p>
+{% if p.actor==actor %}<form method="post">{{ step('retry') }}<input type="hidden" name="key" value="{{ h.retry }}"><button>Сверить и повторить</button></form>{% endif %}</article>
+{% else %}{% set r=h.row %}
+<article class="{{ 'good' if h.final else ('bad' if h.late or r[9] and r[9]!='МОЖНО ОБРАБОТАТЬ' else 'warn') }}">
+<b>{{ r[2] }} · {{ r[1] }}</b> — {{ r[9] or 'Ожидает обработки' }} {% if h.late %} · Более 15 минут{% endif %}
+<small>{{ p.date if p else r[0] }} · {{ p.actor if p else 'Таблица' }} · {{ r[12] }}</small>
+{% if p %}{{ p.old[1:3]|join(' / ') }} → {{ p.after[1:3]|join(' / ') }}{% else %}{{ r[3] }} {{ r[4] }}{% endif %} · {{ r[5] }}
+{% if not h.final %}<div>{{ r[10] }} {{ r[11] }}</div>{% endif %}
+</article>{% endif %}{% endfor %}</body></html>

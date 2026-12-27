@@ -4698,7 +4698,7 @@ def api_act_bikes():
         logger.exception('Не удалось загрузить список велосипедов для акта')
         return jsonify(success=False, error='База велосипедов недоступна'), 503
     if kind == 'postavka':
-        records = [bike for bike in records if 'склад' in (bike['darks'].casefold(), bike['address'].casefold())]
+        records = [bike for bike in records if bike_checks.warehouse(bike['darks'], bike['address'])]
     else:
         records = [bike for bike in records if bike['darks'] == darks and act_company_key(bike['company']) == company]
     return jsonify(success=True, bikes=[{key: bike[key] for key in ('frame', 'gos', 'iot', 'company')} for bike in records])
@@ -4932,8 +4932,13 @@ def append_supply_log(rows, operation_id):
     append_identified_rows(sheet, rows, operation_id, 15)
 
 
-def deliver_document_log(key, payload):
+def deliver_document_log(key, payload, checked=False):
     try:
+        if payload.get('supply_check') and not checked:
+            target = get_gspread_client().open_by_key(IOT_VEHICLES_SHEET_ID).worksheet('ПОСТАВКА/ВЫВОЗ вело')
+            ids = target.col_values(15)
+            if not all(f'{key}:{i+1}' in ids for i in range(len(payload['rows']))):
+                bike_checks.validate_supply(sys.modules[__name__], payload['rows'], key)
         append_supply_log(payload['rows'], key)
     except Exception as exc:
         operation_journal.mark('document-log', key, 'pending', str(exc))
@@ -5905,6 +5910,10 @@ def api_make_document():
             return jsonify({'success': False, 'error': 'Добавьте хотя бы один велосипед'})
         bikes = take
         extra_akb = len(bikes) * 2 if kind == 'postavka' or (kind == 'vyvoz' and full_kit) else (akb_count if kind == 'vyvoz' else 0)
+    if kind == 'postavka':
+        for bike in bikes:
+            bike['gos'] = replacement_plate(bike['gos'])
+            bike['iot'] = ensure_iot_prefix(normalize_iot(bike['iot']))
     _, operation = DOC_KINDS[kind]
     try:
         if kind == 'sverka':
@@ -5930,10 +5939,21 @@ def api_make_document():
     document_id = str(data.get('operation_id') or secure_operation_key(json.dumps(log_rows, sort_keys=True)))
     journal_entry = {'rows': log_rows, 'text': f'{operation} · ДС {darks} · {date}'}
     with data_file_lock('document-log'):
+        if kind == 'postavka':
+            journal_entry['supply_check'] = True
+            previous, _ = operation_journal.get('document-log', document_id)
+            if not previous:
+                try:
+                    bike_checks.validate_supply(sys.modules[__name__], log_rows, document_id)
+                except bike_checks.Refused as exc:
+                    return jsonify(success=False, error=str(exc)), 409
+                except Exception:
+                    logger.exception('Проверка поставки недоступна')
+                    return jsonify(success=False, error='Не удалось проверить склад и номера. Поставка не записана.'), 503
         state = operation_journal.register('document-log', document_id, journal_entry)
         if state == 'conflict':
             return jsonify(success=False, error='С этим номером документа уже сохранены другие данные.'), 409
-        if state != 'done' and not deliver_document_log(document_id, journal_entry):
+        if state != 'done' and not deliver_document_log(document_id, journal_entry, checked=kind=='postavka' and not previous):
             log_note = 'queued'
     filename = f'{darks}_{operation}_{date.replace(".", "")}_{secure_operation_key(document_id)[:16]}.docx'
     try:
@@ -9465,6 +9485,11 @@ def replacement_inventory(force=False):
     return inventory
 
 
+import sys
+import bike_checks
+bike_checks.install(sys.modules[__name__])
+
+
 def replacement_number_comparison(entered, actual):
     entered, actual = (re.sub(r'\s+', '', str(value or '')).upper() for value in (entered, actual))
     if not entered or not actual or not entered.strip('0'):
@@ -10813,6 +10838,9 @@ def api_iot_flash():
 from shop import start_sync
 start_sync(app)
 ensure_queue_thread()
+
+import phone_sync
+phone_sync.install(sys.modules[__name__])
 
 if __name__ == "__main__":
     logger.info("🚀 Запуск приложения...")

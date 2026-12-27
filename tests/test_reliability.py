@@ -44,6 +44,105 @@ class ReliabilityTests(unittest.TestCase):
         self.stack.enter_context(patch.object(a, 'field_masters', return_value=['Иван', 'Сергей']))
         self.stack.enter_context(patch.object(a, 'PARTS_SET', {'Камера'}))
 
+    def fleet_fixture(self):
+        a = self.site
+        book = Mock()
+        sheets = {name:Mock() for name in ('Общее','ПОСТАВКА/ВЫВОЗ вело','КОРРЕКТИРОВКИ ВЕЛО')}
+        book.worksheet.side_effect = sheets.__getitem__
+        book.get_worksheet_by_id.return_value.get.return_value = [
+            ['Номер рамы','Гос номер','IoT','Адрес','Дарк'],['123','РЕ123Р','25-0123','','Склад']]
+        changes = [['','Тип корректировки','S/N','Новый IOT','Новый ГОС','','','','','ПРОВЕРКА']]
+        sheets['КОРРЕКТИРОВКИ ВЕЛО'].get.return_value = changes
+        sheets['ПОСТАВКА/ВЫВОЗ вело'].get.return_value = [['','','','','S/N','','','','ПРОВЕРКА']]
+        sheets['Общее'].get.return_value = [['S/N','IoT','Гос'],['123','25-0123','РЕ123Р','','','Свободен']]
+        self.stack.enter_context(patch.object(a,'get_gspread_client')).return_value.open_by_key.return_value = book
+        base = {1:dict(serial='123',gos='РЕ123Р',iot='25-0123',dark='Склад',address=''),
+                2:dict(serial='456',gos='РЕ456Р',iot='25-0456',dark='Склад',address='')}
+        self.stack.enter_context(patch.object(a,'replacement_inventory',return_value=(base,)))
+        return base, changes
+
+    def test_phone_retry(self):
+        a = self.site
+        self.stack.enter_context(patch.object(a,'active_accounts',return_value={'t':{'role':'master'}}))
+        client = a.app.test_client()
+        with client.session_transaction() as s:
+            s.update(authenticated=True,master_login='t',master_name='Транзит',role='master')
+        path = '/master/Транзит/darks/6859/fail/abc'
+        headers = {'X-Operation-ID':'foo'}
+        mark = self.stack.enter_context(patch.object(a,'mark_bike_missing'))
+        self.stack.enter_context(patch.object(a,'maybe_ask_rating'))
+        self.assertTrue(client.get(path,headers=headers).json['success'])
+        self.assertTrue(client.get(path,headers=headers).json['confirmed'])
+        mark.assert_called_once()
+        self.assertEqual(client.get(path+'?edited=1',headers=headers).status_code,409)
+        self.assertEqual(len(a.operation_journal.pending('phone-issue',due=False)),1)
+        self.assertEqual(client.get('/admin/phone-sync').status_code,403)
+
+    def test_phone_legacy(self):
+        a = self.site
+        self.stack.enter_context(patch.object(a,'active_accounts',return_value={'t':{'role':'master'}}))
+        client = a.app.test_client()
+        with client.session_transaction() as s:
+            s.update(authenticated=True,master_login='t',master_name='Транзит',role='master')
+        sheet = self.stack.enter_context(patch.object(a,'get_sheet_client'))
+        sheet.return_value.worksheet.return_value.get.return_value = [
+            ['','','ID заявки'],['','Транзит','test','','6859','1','АА111А','25-0111','2','АА111А','25-0222','Эвакуация']]
+        def send(uid,op,serial):
+            return client.post('/master/evacuation/replace',headers={'X-Operation-ID':op,'X-Phone-Legacy':'1'},
+                json=dict(uid=uid,master='Транзит',darks_number='6859',
+                old_data=dict(serial='1',gos='АА111А',iot='25-0111'),
+                new_data=dict(serial=serial,gos='Аа111а',iot='25-0222')))
+        self.assertTrue(send('test','a','2').json['confirmed'])
+        self.assertEqual(send('test','b','3').status_code,409)
+        self.assertEqual(send('211226-32815355','c','2').status_code,409)
+        self.assertEqual(sheet.call_count,2)
+
+    def test_supply_conflicts(self):
+        a = self.site
+        base, changes = self.fleet_fixture()
+        row = ['','','','','123','pe123p','25-0123']
+        check = a.bike_checks.validate_supply
+        check(a,[row],'k')
+        with self.assertRaisesRegex(ValueError,'занят'):
+            check(a,[row[:5]+['pe456p',row[6]]],'k')
+        with self.assertRaisesRegex(ValueError,'Повтор'):
+            check(a,[row,row],'k')
+        base[1].update(address='Склад',dark='9000')
+        with self.assertRaisesRegex(ValueError,'9000'):
+            check(a,[row],'k')
+        base[1].update(dark='Склад')
+        changes.append(['','Изменить ГОС','456','','РЕ123Р'])
+        with self.assertRaisesRegex(ValueError,'не завершена'):
+            check(a,[row],'k')
+
+    def test_correction_flow(self):
+        import re
+        a = self.site
+        base, changes = self.fleet_fixture()
+        client = a.app.test_client()
+        path = '/admin/corrections'
+        self.stack.enter_context(patch.object(a,'active_accounts',return_value={'owner':{'role':'admin'}}))
+        with client.session_transaction() as s:
+            s.update(authenticated=True,master_login='owner',role='admin',management_csrf='abc')
+        def post(**fields):
+            return client.post(path,data=dict(csrf='abc',**fields))
+        def preview(iot):
+            return post(step='preview',sn='123',action='Изменить IOT',iot=iot,reason='Замена').get_data(as_text=True)
+        self.assertIn('IoT занят',preview('0456'))
+        token = re.search('name="token" value="([^"]+)"',preview('0457')).group(1)
+        write = self.stack.enter_context(patch.object(a,'append_identified_rows'))
+        base[1]['dark']='9000'
+        self.assertIn('изменились',post(step='send',token=token).get_data(as_text=True))
+        write.assert_not_called()
+        base[1]['dark']='Склад'
+        self.assertEqual(post(step='send',token=token).status_code,302)
+        _, rows, key, col = write.call_args.args
+        self.assertEqual(rows[0][1:],['Изменить IOT','123','25-0457','','Замена'])
+        self.assertEqual(col,13)
+        changes.append(rows[0]+['']*6+[key+':1'])
+        self.assertEqual(post(step='send',token=token).status_code,302)
+        write.assert_called_once()
+
     def test_ozon_catalog_from_admin(self):
         a = self.site
         client = a.app.test_client()
