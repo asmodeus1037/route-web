@@ -14,7 +14,7 @@ button{color:white;background:#1556c7;cursor:pointer}label{display:grid;gap:4px;
 {% include 'management_nav.html' %}
 {% set step = stepfield %}
 <h1>Корректировка вело</h1>
-<form method="post">{{ step('search') }}<input required name="q" placeholder="Рама, госномер или IoT" value="{{ request.form.get('q','') }}"> <button>Найти</button></form>
+<form method="post" action="/admin/corrections">{{ step('search') }}<input required name="q" placeholder="Рама, госномер или IoT" value="{{ request.form.get('q',request.args.get('frame','')) }}"> <button>Найти</button></form>
 {% if error %}<article class="bad" role="alert">{{ error }}</article>{% endif %}
 {% for b,record in options %}
 <article>{% if record %}<strong>История · {{ record[1] }} от {{ record[0] }}</strong>
