@@ -33,3 +33,14 @@ class Reasons(unittest.TestCase):
             self.assertTrue(errors)
             self.assertFalse(edits)
             row[i]=old
+
+    def test_api_contract(self):
+        from unittest.mock import Mock, patch
+        from removal_reasons import sync
+        book=Mock()
+        book.values_get.return_value={}
+        m,f,p,a,h=self.args
+        with patch('removal_reasons.rows',side_effect=[[m,f,p],[a,h],[a],[a]]):
+            changes,alerts=sync(None,book,apply=True)
+        book.values_batch_update.assert_called_once_with(body={'valueInputOption':'RAW','data':[{'range':"'Общее'!J2",'values':[['26.12.2026 вилка']]}]})
+        self.assertIn('не подтверждена',alerts[0])

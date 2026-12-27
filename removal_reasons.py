@@ -98,7 +98,7 @@ def sync(rental,book,apply=False):
             continue
         updates.append({'range':f"'Общее'!J{i}",'values':[[line]]})
     if updates:
-        book.values_batch_update({'valueInputOption':'RAW','data':updates})
+        book.values_batch_update(body={'valueInputOption':'RAW','data':updates})
         after=rows(book,["'Общее'!A:J"])[0]
         for i,(before,line) in changes.items():
             if after[i-1][0]!=before[0] or after[i-1][9]!=line:
@@ -131,4 +131,3 @@ def start(site):
             status={'warnings':warnings,'checked':time.time()}
             time.sleep(120)
     threading.Thread(target=run,daemon=True,name='removal-reasons').start()
-
