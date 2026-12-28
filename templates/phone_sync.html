@@ -1,7 +1,82 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Связь с мастерами</title><link rel="stylesheet" href="/static/css/management.css">
-<style>body{font:16px/1.5 system-ui;color:#162e45;max-width:1120px;margin:20px auto;padding:12px;background:#f3f6fa}article{border-left:5px solid #ef9812;background:white;padding:16px;border-radius:12px;margin:12px 0;overflow-wrap:anywhere}article.conflict{border-color:#d52b42;background:#fff2f3}</style>
-<body>{% include 'management_nav.html' %}<h1>Связь с мастерами</h1>
-<p>Здесь видны попытки, о которых сервер уже знает. Телефон без связи сообщит о сбое после подключения.</p>
-{% for p,error,conflict in items %}<article class="{{ 'conflict' if conflict else '' }}"><b>{{ 'Нужна сверка' if conflict else 'Ожидает подтверждения' }} · {{ p.master }} · {{ p.uid }}</b> · {{ p.at }}<br>{{ error }}</article>
-{% else %}<article>Нет зарегистрированных проблем синхронизации.</article>{% endfor %}</body></html>
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Контроль · VB</title>
+<style>
+body{margin:0;background:#f2f5f9;color:#142e47;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1090px;margin:auto;padding:28px 4%;overflow-wrap:anywhere}
+h1{font-size:clamp(26px,3vw,34px);letter-spacing:-1px;margin:6px 0 22px}
+section{border:1px solid #dce5ef;border-radius:15px;background:white;overflow:hidden}
+.tabs,.entry{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px}
+article{border-top:1px solid #e6ecf2;scroll-margin-top:80px}
+.entry div{flex:1;min-width:190px}
+small,.dim{color:#5d7186;font-size:14px}
+main a,main button{color:#115cc9;font:inherit;text-decoration:none;padding:9px 13px;border:1px solid #c8d9ef;border-radius:9px;cursor:pointer;background:white}
+.tabs a{color:inherit;border:none}
+.tabs a[aria-current],main a:hover{background:#e8f1ff;color:#145acb}
+.tag{color:#a84914;background:#fff0df;font-size:13px;padding:5px 10px;border-radius:7px}
+.review{padding:16px;background:#f6f9fd}
+.review p{margin:6px 0}
+textarea{display:block;width:100%;box-sizing:border-box;font:inherit;border:1px solid #bccfe1;border-radius:9px;padding:10px;margin:10px 0}
+main button{background:#185cca;color:white}
+@media(max-width:600px){.entry div,.entry a{flex-basis:100%}.tabs{gap:2px;padding:8px}.tabs a{font-size:14px;padding:8px}}
+</style>
+<body>{% include 'management_nav.html' %}
+<main>
+<small>Управление / Контроль</small>
+<h1>{{ {'phone':'Связь с мастерами','removal':'Причины вывоза','archive':'Архив решений'}.get(view,'Требуют внимания') }}</h1>
+{% if notice and not version %}<p role="alert">{{notice}}</p>{% endif %}
+<section>
+<div class="tabs">
+{% for tab,label in [('all','Все · '~control_count),('phone','Связь с мастерами · '~sync_count),('removal','Вывоз · '~removal_count),('archive','Архив')] %}
+<a href="?view={{tab}}" {% if view==tab %}aria-current="page"{% endif %}>{{label}}</a>
+{% endfor %}
+</div>
+{% macro proof(value) %}
+{% if value is mapping %}
+<p>Рама {{value.frame}} · {{value.plate}} · IoT {{value.iot}} · ДС {{value.dark}}</p>
+<p>Замена {{value.date}} · выдана рама {{value.issued}} · ID {{value.uid or 'отсутствует'}} · совпадений по ID {{value.matches}}</p>
+<p>Место {{value.location}} · {{value.repair}} · причина {{value.reason or 'не указана'}}</p>
+{% else %}
+{% for line in value %}<p>{{line}}</p>{% endfor %}
+{% endif %}
+{% endmacro %}
+{% if view=='archive' %}
+{% for row in archive %}
+<article class="review"><strong>{{row.title}}</strong> · {{row.author}} · {{row.at}} МСК
+<p>{{row.error}}</p><p>{{row.note}}</p>
+<details><summary>Данные на момент сверки</summary>{{proof(row.evidence)}}</details></article>
+{% else %}<p class="entry">Решений пока нет.</p>{% endfor %}
+{% else %}
+{% for item in items %}
+<article id="i{{item.key}}">
+<div class="entry">
+<div><strong>{{item.title}}</strong><br><small>{{item.detail.at if item.category=='phone' else 'Причины вывоза'}}</small></div>
+<span class="tag">{{'Ожидает' if item.state=='waiting' else 'Нужна сверка'}}</span>
+<div>{{item.error}}</div>
+{% if item.detail %}<a href="?view={{view|urlencode}}&key={{item.key}}#i{{item.key}}">Сверить</a>{% endif %}
+</div>
+{% if selected and selected==item.key %}
+<div class="review">
+{% if not notice %}
+{{proof(evidence)}}
+{% if item.closable %}
+<form method="post" action="?view={{view|urlencode}}">
+<input type="hidden" name="key" value="{{item.key}}">
+<input type="hidden" name="version" value="{{version}}">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<p class="dim">Закрытие убирает предупреждение из «Контроля». Заявка, очередь телефона, списания и рабочие журналы сохраняют свой статус.</p>
+{% if item.category=='phone' %}<p>Расхождения ремонта разбираются отдельно в разделе <a href="/admin/pending">Не дошло</a></p>{% endif %}
+<label>Итог ручной сверки<textarea required minlength="3" maxlength="500" name="note" placeholder="Что проверили и какое решение приняли"></textarea></label>
+<button>Закрыть предупреждение</button>
+<a href="?view={{view|urlencode}}">Оставить на проверке</a>
+</form>
+{% else %}<p>Закрытие заблокировано для этой операции.</p>{% endif %}
+{% endif %}
+</div>
+{% endif %}
+</article>
+{% else %}<p class="entry">Открытых предупреждений нет.</p>{% endfor %}
+{% endif %}
+</section>
+<p class="dim">Связь с мастерами показывает попытки, о которых сервер уже знает. Причины вывоза обновляются примерно раз в две минуты.</p>
+</main></body></html>

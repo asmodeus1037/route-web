@@ -1,7 +1,7 @@
 """Receipts for the phone outbox. Never replay a disputed delivery."""
 import json
 from functools import wraps
-from flask import abort, jsonify, render_template, request, session
+from flask import jsonify, request, session
 
 ISSUES = 'phone-issue'
 RECEIPTS = 'phone-receipt'
@@ -38,26 +38,15 @@ def historical(site, endpoint, uid, master, dark, payload):
 def install(site):
     app = site.app
 
-    def issue(key, master, uid, message, conflict):
+    def issue(key, master, uid, message, conflict, digest):
         journal = site.operation_journal
-        journal.register(ISSUES,key,dict(master=master,uid=uid,at=site.get_msk_now().strftime('%d.%m %H:%M')))
-        journal.mark(ISSUES,key,'conflict' if conflict else 'waiting',message)
-
-    @app.context_processor
-    def sync_count():
-        if session.get('role')=='admin':
-            return dict(sync_count=len(site.operation_journal.pending(ISSUES,due=False)))
-        return {}
-
-    @app.route('/admin/phone-sync')
-    @site.login_required
-    def sync_list():
-        if session.get('role')!='admin':
-            abort(403)
-        items = []
-        for key,p,error in site.operation_journal.pending(ISSUES,due=False):
-            items.append((p,error,site.operation_journal.get(ISSUES,key)[1]=='conflict'))
-        return render_template('phone_sync.html',items=items)
+        payload = dict(master=master, uid=uid, at=site.get_msk_now().strftime('%d.%m %H:%M'), digest=digest)
+        with journal.connection() as db:
+            db.execute("""INSERT INTO operations(kind,id,body,state,error) VALUES(?,?,?,?,?)
+                          ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body,
+                          state=excluded.state,error=excluded.error""",
+                       (ISSUES, key, json.dumps(payload, ensure_ascii=False),
+                        'conflict' if conflict else 'waiting', str(message)[:350]))
 
     def wrap(endpoint, view):
         @wraps(view)
@@ -79,7 +68,7 @@ def install(site):
             digest = site.secure_operation_key(json.dumps([request.path,request.args.to_dict(flat=False),
                 data if request.is_json else request.form.to_dict(flat=False)],sort_keys=True))
             def reject(message):
-                issue(key,master,uid,message,True)
+                issue(key,master,uid,message,True,digest)
                 return jsonify(success=False,error=message,needs_review=True),409
             with site.data_file_lock('phone-'+key[:2]):
                 if uid==HOLD and endpoint=='master_evacuation_replace':
@@ -91,7 +80,7 @@ def install(site):
                     journal.mark(ISSUES,key,'done')
                     return jsonify(success=True,confirmed=True)
                 if request.headers.get('X-Phone-Error'):
-                    issue(key,master,uid,request.headers['X-Phone-Error'][:80],False)
+                    issue(key,master,uid,request.headers['X-Phone-Error'][:80],False,digest)
                 try:
                     matched = None
                     if request.headers.get('X-Phone-Legacy')=='1' or receipt:
@@ -106,17 +95,17 @@ def install(site):
                             if ticket.get('master')!=master or str(ticket.get('darks'))!=dark:
                                 return reject('Назначение изменилось. Требуется сверка.')
                     journal.register(RECEIPTS,key,dict(digest=digest,uid=uid,master=master))
-                    issue(key,master,uid,'Идёт отправка',False)
+                    issue(key,master,uid,'Идёт отправка',False,digest)
                     response = jsonify(success=True,confirmed=True) if matched else app.make_response(view(*args,**kwargs))
                     result = response.get_json(silent=True) or {}
                     if result.get('success') is True and response.status_code<300:
                         journal.mark(RECEIPTS,key,'done')
                         journal.mark(ISSUES,key,'done')
                     else:
-                        issue(key,master,uid,result.get('error') or 'HTTP '+str(response.status_code),True)
+                        issue(key,master,uid,result.get('error') or 'HTTP '+str(response.status_code),True,digest)
                     return response
                 except Exception:
-                    issue(key,master,uid,'Сервер не подтвердил результат',False)
+                    issue(key,master,uid,'Сервер не подтвердил результат',False,digest)
                     site.logger.exception('Сбой сверки телефона %s',uid)
                     return jsonify(success=False,error='Сервер не подтвердил результат. Данные на телефоне.'),503
         return handle

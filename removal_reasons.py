@@ -23,7 +23,7 @@ def rows(book, ranges):
     return [[[str(x).strip() for x in r]+['']*20 for r in d['values']] for d in data]
 
 
-def plan(moves, fleet, supplies, registry, history):
+def plan(moves, fleet, supplies, registry, history, details=None):
     if (moves[0][18],moves[0][15],registry[0][9],registry[0][0],fleet[0][0],
         supplies[0][4],history[0][3]) != ('ID заявки','Комментарий / решение','Причина вывоза',
         'S/N','Номер рамы','S/N','Куда'):
@@ -66,6 +66,10 @@ def plan(moves, fleet, supplies, registry, history):
         h=homes[sn][0]
         if b[4]!='Активный' or b[5] in ('Утилизация','ГАИ','Кража'):
             continue
+        if details is not None:
+            details[label] = dict(frame=sn, date=r[0], dark=r[2], plate=r[4], iot=r[5],
+                                  issued=r[6], uid=r[18], reason=r[15], location=h[4], repair=b[7],
+                                  matches=ids[r[18]] if r[18] else 0)
         reason=r[15]
         line=f'{when:%d.%m.%Y} {reason}'
         if ('\n'+line+'\n') in ('\n'+b[9]+'\n') and reason:
@@ -83,10 +87,10 @@ def plan(moves, fleet, supplies, registry, history):
     return changes,warnings
 
 
-def sync(rental,book,apply=False):
+def sync(rental,book,apply=False,details=None):
     m,f,p=rows(rental,["'Замены вело'!A:S","'Учет вело ВВ'!A:E","'ПОСТАВКА/ВЫВОЗ вело'!A:I"])
     a,h=rows(book,["'Общее'!A:J","'История_статусов'!A:D"])
-    changes,warnings=plan(m,f,p,a,h)
+    changes,warnings=plan(m,f,p,a,h,details)
     if not apply or not changes:
         return changes,warnings
     check=rows(book,["'Общее'!A:J"])[0]
@@ -117,7 +121,8 @@ def start(site):
                     client=gspread.service_account(filename=site.CREDENTIALS_FILE,
                         scopes=['https://www.googleapis.com/auth/spreadsheets'])
                     books=[client.open_by_key(k) for k in (site.IOT_VEHICLES_SHEET_ID,site.IOT_SOURCE_SHEET_ID)]
-                changes,warnings=sync(*books,apply=True)
+                details = {}
+                changes,warnings=sync(*books,apply=True,details=details)
                 if changes:
                     logging.info('Removal reasons attempted J rows %s',list(changes))
             except Exception as exc:
@@ -128,6 +133,6 @@ def start(site):
                 logging.error('Removal reasons check: %s',info)
                 books=None
                 warnings=['Нет подтверждения записи причин в реестр. Повтор через 2 минуты. '+info]
-            status={'warnings':warnings,'checked':time.time()}
+            status={'warnings':warnings,'checked':time.time(),'details':details}
             time.sleep(120)
     threading.Thread(target=run,daemon=True,name='removal-reasons').start()

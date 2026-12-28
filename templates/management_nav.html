@@ -1,34 +1,50 @@
-{% if session.role=='admin' %}<script defer src="/static/js/bike_links.js?v=1"></script>{% endif %}
-<nav class="management-nav" aria-label="Разделы управления">
-    <div class="management-nav__group">
-        <a href="{{ url_for('admin_panel') }}" {% if management_section == 'field' %}aria-current="page"{% endif %}>Выездной ремонт</a>
-        <a href="{{ url_for('admin_zelenograd') }}" {% if management_section == 'stock' %}aria-current="page"{% endif %}>Склад</a>
-        <a href="{{ url_for('shop.home') }}" {% if management_section == 'shop' %}aria-current="page"{% endif %}>Мастерская</a>
-        {% if management_section!='shop' %}
-        <a data-alert="iot" href="/shop?view=iot" hidden>Замены IoT</a>
-        <a data-alert="disposal" href="/shop/disposal-reviews" hidden>Утилизация</a>
-        <a data-alert="supplies" href="/shop?view=supplies" hidden>Расходники</a>{% endif %}
-    </div>
-    <div class="management-nav__group">
-        {% if management_on_dispatch %}
-        <button type="button" onclick="openDocs()">Документы</button>
-        <button type="button" onclick="openBikeSearch()">Поиск вело</button>
-        {% else %}
-        <a href="{{ url_for('admin_panel', tool='docs') }}" target="_blank" rel="noopener">Документы</a>
-        <a href="{{ url_for('admin_panel', tool='bike-search') }}" target="_blank" rel="noopener">Поиск вело</a>
-        {% endif %}
-        <a href="{{ url_for('management.registry') }}" {% if management_section == 'registry' %}aria-current="page"{% endif %}>Реестр</a>
-        <a href="{{ url_for('management.account_page') }}" {% if management_section == 'accounts' %}aria-current="page"{% endif %}>Учётные записи</a>
-        {% if session.role == 'admin' %}
-        <a href="/admin/phone-sync" {% if sync_count %}style="color:#a41424;background:#ffe1e5"{% endif %}>Связь с мастерами{% if sync_count %} · ⚠ {{ sync_count }}{% endif %}</a>
-        <a href="/admin/corrections" {% if management_section=='changes' %}aria-current="page"{% endif %}>Корректировка вело{% if late_changes %} · ⚠ {{ late_changes }}{% endif %}</a>
-        <a href="{{ url_for('admin_curator_survey') }}" {% if management_section == 'survey' %}aria-current="page"{% endif %}>Опросы</a>
-        {% endif %}
-    </div>
-</nav>
-<script defer src="/static/js/shop_alerts.js"></script>
-
-{% if session.role=='admin' %}
-<div role="status" id="removal-alert" hidden style="background:#fff1df;color:#753500;padding:12px;border-radius:10px;overflow-wrap:anywhere;margin:8px 0"></div>
-<script defer src="/static/js/removal_alert.js"></script>
+{% if session.role == 'admin' %}
+<link rel="stylesheet" href="/static/css/vb_nav.css?v=1">
+<script defer src="/static/js/bike_links.js?v=1"></script>
+<script defer src="/static/js/vb_nav.js?v=1"></script>
+{% set sections = [
+ ('Выезды','↗',[('/admin','Заявки и маршруты'),('/admin/field-schedule','График смен'),('/admin/history','История ремонтов'),('/admin/replacements','Сверка замен'),('/admin?tool=docs','Документы')]),
+ ('Велосипеды','◎',[('/admin?tool=bike-search','Поиск вело'),('/admin/registry','Реестр'),('/admin/corrections','Корректировка вело'),('/shop?view=movement','Перемещения')]),
+ ('Мастерская','⚒',[('/shop','Очередь цеха'),('/shop?view=review','Проверка'),('/shop?view=history','Итоги'),('/shop?view=cases','Повторы'),('/shop?view=iot','Замены IoT'),('/shop/disposal-reviews','Утилизация'),('/shop?view=supplies','Расходники')]),
+ ('Склад','▦',[('/admin/zelenograd','Зеленоград'),('/admin/trunks','Багажники мастеров'),('/admin/purchase','Закупки'),('/admin/purchase/orders','Заказы'),('/admin/purchase/ozon','Озон')]),
+ ('Аналитика','▥',[('/admin/stats','Статистика'),('/admin/stats/parts','Расход запчастей'),('/admin/curator-survey','Опросы')]),
+ ('Контроль','◉',[('/admin/control','Требуют внимания'),('/admin/control?view=phone','Связь с мастерами'),('/admin/control?view=removal','Причины вывоза'),('/admin/control?view=archive','Архив решений'),('/admin/pending','Не дошло'),('/admin/suspicious','Подозрительные'),('/admin/ops','Уведомления')]),
+ ('Настройки','⚙',[('/admin/accounts','Учётные записи')])
+] %}
+{% set counts = {'Требуют внимания':control_count,'Связь с мастерами':sync_count,'Причины вывоза':removal_count,'Не дошло':pending_open,'Уведомления':ops_open,'Корректировка вело':late_changes} %}
+{% set alerts = {'Замены IoT':'iot','Утилизация':'disposal','Расходники':'supplies'} %}
+<div id="vb-shell">
+ <div class="vb-bar">
+  <button type="button" aria-controls="vb-side" aria-expanded="false" aria-label="Меню" id="vb-toggle">☰</button>
+  <a class="vb-logo" href="/admin"><b>VB</b> Управление</a>
+  <button type="button" id="vb-find">Найти инструмент <kbd>Ctrl K</kbd></button>
+  <a aria-label="Контроль" class="vb-count" href="/admin/control"><span>Контроль</span> <b data-vb-count="control_count">{{ control_count }}</b></a>
+ </div>
+ <button type="button" id="vb-shade" aria-label="Закрыть меню"></button>
+ <nav id="vb-side" aria-label="Разделы управления">
+ {% for name, icon, links in sections %}
+  <details>
+   <summary><i aria-hidden="true">{{icon}}</i>{{name}}</summary>
+   {% for path, label in links %}
+    <a href="{{path}}" {% if label in alerts %}data-alert="{{alerts[label]}}" data-always="yes"{% endif %}
+       {% if management_on_dispatch and '?tool=' in path %}data-tool="{{path.split('=')[1]}}"{% endif %}>
+     {{label}}
+     {% if label == 'Сверка замен' and management_on_dispatch %}<b id="replacementWaiting" aria-live="polite" {% if not replacement_waiting %}hidden{% endif %}>{{ replacement_waiting or '' }}</b>
+     {% elif label in ['Требуют внимания','Связь с мастерами','Причины вывоза'] %}
+       <b data-vb-count="{{ {'Требуют внимания':'control_count','Связь с мастерами':'sync_count','Причины вывоза':'removal_count'}[label] }}">{{counts[label]}}</b>
+     {% elif counts.get(label) %}<b>{{counts[label]}}</b>{% endif %}
+    </a>
+   {% endfor %}
+  </details>
+ {% endfor %}
+ </nav>
+ <dialog id="vb-tools" aria-label="Поиск инструмента">
+  <button type="button" aria-label="Закрыть" id="vb-close">×</button>
+  <input type="search" placeholder="Поиск инструмента" aria-label="Поиск инструмента">
+  <div id="vb-results"></div>
+ </dialog>
+</div>
+{% else %}
+<nav class="management-nav"><a href="/shop">Мастерская</a></nav>
 {% endif %}
+<script defer src="/static/js/shop_alerts.js"></script>

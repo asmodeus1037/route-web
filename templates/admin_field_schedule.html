@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru">
 <head>
-    {% if session.role=='admin' %}<script defer src="/static/js/bike_links.js?v=1"></script>{% endif %}
+    {% if session.role=='admin' and embedded %}<script defer src="/static/js/bike_links.js?v=1"></script>{% endif %}
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>График смен</title>
@@ -10,6 +10,8 @@
     <script defer src="/static/js/field-schedule.js?v=1"></script>
 </head>
 <body>
+{% if session.role=='admin' and not embedded %}{% include 'management_nav.html' %}{% endif %}
+
 <main id="schedule" data-team="{{ team }}" data-today="{{ today.isoformat() }}"
       data-reports="{{ url_for('field_schedule_reports', day=selected.isoformat()) }}"
       data-activity="{{ url_for('field_schedule_activity', day=selected.isoformat()) }}">

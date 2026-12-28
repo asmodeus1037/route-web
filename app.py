@@ -10835,7 +10835,9 @@ def api_iot_flash():
 # ============================================================
 # ЗАПУСК
 # ============================================================
+import control
 import removal_reasons
+control.install(sys.modules[__name__])
 removal_reasons.start(sys.modules[__name__])
 
 
@@ -10844,7 +10846,7 @@ removal_reasons.start(sys.modules[__name__])
 def reason_status():
     if session.get('role') != 'admin':
         abort(403)
-    result = removal_reasons.status
+    result = control.public_status(operation_journal)
     if result['checked'] and time.time() - result['checked'] > 360:
         result = {**result, 'warnings':['Сверка причин задерживается'] + result['warnings']}
     return jsonify(result), 200, {'Cache-Control':'no-store'}

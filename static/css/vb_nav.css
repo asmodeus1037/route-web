@@ -1,0 +1,38 @@
+html:has(#vb-shell) {padding:70px 0 0 246px; box-sizing:border-box; scroll-padding-top:80px}
+#vb-shell {font:15px/1.45 "Segoe UI",system-ui,sans-serif; text-align:left; color:#152e47}
+#vb-shell * {box-sizing:border-box; letter-spacing:normal}
+#vb-shell :is(a,button,summary) {cursor:pointer; font:inherit; color:inherit; text-decoration:none; margin:0; border:0; box-shadow:none; background:none; padding:10px 12px; border-radius:9px; display:flex; align-items:center; gap:9px; width:auto; text-align:left; text-transform:none}
+#vb-shell :is(a,button,summary):hover {background:#f0f5fc}
+#vb-shell .vb-bar, #vb-side {position:fixed; left:0; background:#fff; z-index:920; border:1px solid #dfe7ef}
+#vb-shell .vb-bar {top:0; height:70px; width:100%; display:flex; align-items:center; padding:0 20px; gap:14px}
+#vb-shell .vb-logo {width:212px; font-size:19px; font-weight:700}
+#vb-shell .vb-logo b {background:#175fd8; color:white; padding:5px 10px; font-style:italic; border-radius:10px}
+#vb-shell #vb-find {flex:1; max-width:530px; background:#f1f5fa; color:#4f647b; justify-content:space-between}
+#vb-shell kbd {font:12px monospace; background:white; padding:3px 6px; border-radius:4px}
+#vb-shell .vb-count, #vb-shell small {margin-left:auto}
+#vb-shell b {background:#ffe5e5; color:#a51b2c; padding:2px 7px; border-radius:6px; font-weight:650}
+#vb-shell #vb-side {top:70px; bottom:0; width:246px; overflow:auto; padding:18px 12px; display:block; margin:0}
+#vb-shell details {padding:0; margin:0; border:none; background:none; box-shadow:none}
+#vb-shell summary {font-weight:650; list-style:none}
+#vb-shell summary::after {content:'+'; margin-left:auto}
+#vb-shell details[open] summary::after {content:'−'}
+#vb-shell i {color:#35669a; width:20px; font-style:normal}
+#vb-shell #vb-side a {padding-left:38px; font-size:14px; width:100%}
+#vb-shell a[aria-current] {background:#e8f1ff; color:#145acb; font-weight:600}
+#vb-shell dialog {width:min(510px,94vw); border:none; padding:18px; border-radius:15px; color:inherit}
+#vb-shell dialog::backdrop {background:#10263b66}
+#vb-shell #vb-close {float:right; font-size:20px; padding:4px 10px}
+#vb-shell input {width:calc(100% - 48px); padding:12px; border:1px solid #ccdae8; border-radius:8px; font:inherit}
+#vb-results {margin-top:12px; max-height:56vh; overflow:auto}
+#vb-shell small {color:#57718c}
+#vb-shell #vb-toggle, #vb-shell #vb-shade {display:none}
+@media(max-width:1050px) {
+ html:has(#vb-shell) {padding-left:0}
+ #vb-shell #vb-side {display:none}
+ #vb-shell #vb-toggle, #vb-shell.vb-open #vb-side {display:block}
+ #vb-shell.vb-open #vb-shade {display:block; position:fixed; inset:70px 0 0; width:100%; background:#162e4555; z-index:919}
+ #vb-shell .vb-logo, #vb-shell kbd {display:none}
+ #vb-shell .vb-bar {gap:5px; padding:0 8px; font-size:14px}
+}
+@media(max-width:490px) {#vb-shell .vb-count span {display:none}}
+@media print {#vb-shell {display:none} html:has(#vb-shell) {padding:0}}
