@@ -101,7 +101,7 @@ def field_masters():
         if entry.get('role', 'master') == 'master'
     ))
 
-BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.dev"
+BOT_API_URL = "https://route-bot-dzufear.waw0.amvera.tech"
 BOT_HOOK_KEY = os.environ.get("BOT_HOOK_KEY", "velobot-route")
 XDEVICE_URL = "https://app.xdevice.ru/api/v1/objects"
 XDEVICE_TTL = 3600
@@ -5975,7 +5975,7 @@ def api_make_document():
 # ============================================================
 @app.route('/')
 def index():
-    return redirect(url_for('login_page'))
+    return redirect(url_for('login_page')), 302, {'X-Route-Bot-Domain': 'tech'}
 
 @app.route('/api/db_status')
 @login_required
