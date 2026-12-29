@@ -10835,6 +10835,8 @@ def api_iot_flash():
 # ============================================================
 # ЗАПУСК
 # ============================================================
+import park_analytics
+park_analytics.install(sys.modules[__name__])
 import control
 import removal_reasons
 control.install(sys.modules[__name__])

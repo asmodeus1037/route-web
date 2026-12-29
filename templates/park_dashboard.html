@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Аналитика парка · VB</title>
+<link rel="stylesheet" href="/static/css/park.css?v=1">
+</head><body>
+{% include 'management_nav.html' %}
+<div class="dashboard"><main>
+<div id="status" role="status">Сверяем заявки, отчёты, акты и движения запчастей…</div>
+<div id="content" hidden>
+<div class="row controls"><div><h1>Обзор парка</h1><p id="range" class="muted"></p></div>
+<div class="left controls"><div class="period"></div>
+<select id="store" aria-label="Даркстор"><option value="">Все дарксторы</option></select>
+<button class="export" onclick="downloadTable()">↓ Скачать CSV</button></div></div>
+<div class="sections"></div>
+<div id="body"></div>
+<details class="foot"><summary>Как считаются показатели</summary>
+<p>Создано — строки заявок по времени создания. Кураторы — авторы листа «Заявки бот» за вычетом «Админ». Сайт — лист «Заявки». М4 — импорт. Повторяющихся ID за оба месяца — <b id="repeat"></b>. Исходные строки сохраняются отдельно.</p>
+<p>Закрыто — последний результат «Выполнено» по ID, ДС и госномеру в пределах ноября и декабря. SLA — доля закрытий за 24 часа включительно среди отчётов с корректными датами.</p>
+<p>Поставки и вывозы — выполненные отчёты мастеров с количеством техники. Транзит определяется по исполнителю. В разделе логистики отдельно показаны велосипеды из обработанных строк листа «ПОСТАВКА/ВЫВОЗ вело». Акты могут включать движения по заменам.</p>
+<p>Расход — «Поставил» за вычетом «Возврат дубля» по дате движения. Стоимость из журнала, при пустой сумме — количество × цена. CSV выгружает первую таблицу открытого раздела.</p>
+</details></div>
+<dialog id="storeDetails"><button style="float:right" onclick="this.parentNode.close()" aria-label="Закрыть">×</button><div id="detail"></div></dialog>
+<div hidden id="tip"></div>
+</main></div>
+<script src="/static/js/park.js?v=1"></script></body></html>

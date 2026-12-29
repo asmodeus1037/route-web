@@ -1,0 +1,105 @@
+.dashboard *{box-sizing:border-box}
+body{margin:0;background:#f4f7fb;color:#142c46;font:14px/1.45 "Segoe UI",Arial,sans-serif}
+.dashboard button,.dashboard select,.dashboard input{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.dashboard button:hover{color:#165bd9;background:#edf4ff}
+.dashboard .brand,.dashboard header,.dashboard .row,.dashboard .legend,.dashboard .period,.dashboard .left{display:flex;align-items:center;gap:12px}
+.dashboard .row{justify-content:space-between}
+.dashboard small,.dashboard .muted{font-size:13px;color:#6b7d95}
+.dashboard i{font-style:normal;font-size:20px;line-height:1;width:21px;text-align:center;color:#597796}
+.dashboard .on i{color:inherit}
+.dashboard main{padding:25px 3% 44px;max-width:1680px;margin:auto}
+.dashboard h1,.dashboard h2,.dashboard p{margin:0}
+.dashboard h1{font-size:30px;letter-spacing:-1px}
+.dashboard h2{font-size:18px;letter-spacing:-.45px}
+.dashboard select,.dashboard .export,.dashboard .period,.dashboard .card,.dashboard section,.dashboard dialog{background:white;border:1px solid #dfe7f1;box-shadow:0 2px 4px #15396503;border-radius:15px}
+.dashboard select,.dashboard .export{padding:10px 14px;border-radius:9px}
+.dashboard .export{color:#165fd9;font-weight:600}
+.dashboard .period{padding:4px;gap:2px;border-radius:10px}
+.dashboard .period button{padding:6px 13px;border-radius:7px;font-size:13px;color:#586f89}
+.dashboard .period .on{background:#175fdf;color:white}
+.dashboard .grid,.dashboard .pair{display:grid;gap:16px;margin:20px 0 16px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.dashboard .card,.dashboard section{padding:20px;min-width:0}
+.dashboard .card{text-align:left;position:relative;overflow:hidden}
+.dashboard .card:hover{background:white;border-color:#88b4fc}
+.dashboard .chip{display:inline-grid;place-items:center;background:color-mix(in srgb,var(--c) 10%,white);color:var(--c);border-radius:9px;width:32px;height:32px;font-size:21px;font-weight:600}
+.dashboard .card strong{font-size:clamp(23px,2vw,34px);letter-spacing:-1px;display:block;margin:8px 0 2px}
+.dashboard .card .left{font-weight:600;color:#496078;gap:9px}
+.dashboard .card small b{color:#193856}
+.dashboard .pair{grid-template-columns:1.9fr 1fr;margin:16px 0}
+.dashboard section .row{margin-bottom:14px}
+.dashboard .legend{flex-wrap:wrap;gap:16px;font-size:13px;color:#526985}
+.dashboard .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.dashboard canvas{width:100%;height:215px;display:block;margin-top:8px}
+.dashboard .ring{height:145px;width:145px;margin:12px auto 18px;border-radius:50%;display:grid;place-items:center}
+.dashboard .hole{background:white;border-radius:50%;width:112px;height:112px;display:grid;align-content:center;text-align:center}
+.dashboard .hole b{font-size:24px}
+.dashboard .source{display:grid;grid-template-columns:1fr auto 58px;align-items:center;text-align:left;width:100%;padding:3px 0}
+.dashboard .source small{text-align:right}
+.dashboard .link{color:#165fdb;font-weight:600;font-size:13px;padding:6px;border-radius:6px}
+.dashboard .scroll{overflow:auto}
+.dashboard table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dashboard th,.dashboard td{padding:13px 14px;border-bottom:1px solid #ecf0f6}
+.dashboard th{color:#637791;font-size:12px;background:#f5f8fc;font-weight:600}
+.dashboard th:first-child,.dashboard td:first-child{text-align:left}
+.dashboard td:first-child{font-weight:600}
+.dashboard tbody tr[data-store]{cursor:pointer}
+.dashboard tbody tr[data-store]:hover{background:#f2f7ff}
+.dashboard tfoot{font-weight:650}
+.dashboard .bar{display:inline-block;width:72px;margin-left:12px;height:6px;background:#eaf0fa;border-radius:6px;text-align:left;vertical-align:middle}
+.dashboard .bar span{display:block;background:#367ef2;height:100%;border-radius:6px}
+.dashboard .good,.dashboard .warn{border-radius:6px;padding:4px 8px;font-size:12px;background:#e6f8f2;color:#047958}
+.dashboard .warn{background:#fff0e3;color:#aa5114}
+.dashboard dialog{padding:24px;color:inherit;width:min(610px,95vw)}
+.dashboard dialog::backdrop{background:#10294c66}
+.dashboard dialog section{margin:12px 0}
+.dashboard dialog button{font-size:22px}
+.dashboard #tip{position:fixed;pointer-events:none;background:#102c4c;color:white;padding:9px 13px;border-radius:9px;z-index:3}
+.dashboard .controls{flex-wrap:wrap}
+.dashboard .foot{margin:20px 0;color:#708298;font-size:13px}
+
+@media(max-width:1150px){
+.dashboard .card,.dashboard section{padding:14px}
+.dashboard .grid,.dashboard .pair{gap:10px}
+.dashboard .card small{font-size:12px}
+.dashboard .pair{grid-template-columns:1.6fr 1fr}
+.dashboard .card .left{font-size:13px}
+}
+
+@media(max-width:960px){
+.dashboard .grid{grid-template-columns:1fr 1fr}
+.dashboard .card strong{font-size:26px}
+}
+
+@media(max-width:700px){.dashboard .pair{grid-template-columns:1fr}
+.dashboard .row{flex-wrap:wrap}
+.dashboard h1{font-size:25px}
+.dashboard .card strong{font-size:22px}
+.dashboard .card .left{font-size:12px;gap:5px}
+.dashboard .chip{width:24px;height:24px;font-size:16px}
+.dashboard .period button{padding:7px 9px}
+.dashboard .grid{margin-top:14px}
+.dashboard .card{padding:12px 9px}
+.dashboard .legend{gap:8px;font-size:12px}
+.dashboard main{padding-top:16px}
+.dashboard .export{font-size:12px;padding:9px}
+.dashboard .scroll td:first-child{position:sticky;left:0;background:white}
+.dashboard h2{font-size:17px}
+}
+
+
+.dashboard main{max-width:1600px;padding:24px 3%}
+.dashboard .sections{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0}
+.dashboard .sections button{padding:8px 12px;border-radius:8px;background:white;border:1px solid #dee6f0}
+.dashboard .sections .on{background:#175fdf;color:white}
+.dashboard .period{flex-wrap:wrap}
+.dashboard .foot{line-height:1.7}
+.dashboard .bar{overflow:hidden}
+.dashboard #status{padding:20px}
+.dashboard section+section{margin-top:16px}
+.dashboard .card strong{font-size:clamp(20px,2vw,32px)}
+.dashboard .card strong small{font-size:12px}
+.dashboard .card{overflow-wrap:anywhere}
+.dashboard dialog{max-height:85vh}
+.dashboard .scroll{max-height:65vh}
+.dashboard th{position:sticky;top:0;z-index:1}
+@media(max-width:700px){.dashboard .sections{flex-wrap:nowrap;overflow:auto}.dashboard .sections button{white-space:nowrap}.dashboard .card strong{font-size:19px}}
