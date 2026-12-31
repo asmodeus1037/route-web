@@ -1,0 +1,14 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Журнал решений</title><link rel="stylesheet" href="/static/css/ui.css?v=2">
+<style>main{max-width:960px;margin:24px auto;padding:12px;font:16px/1.5 system-ui;color:#16304c}article{padding:16px;border:1px solid #d8e2ed;border-radius:14px;margin:12px auto;overflow-wrap:anywhere}</style></head>
+<body><main><a href="/admin/pending?queue=1">← Центр сверки</a><h1>Журнал решений</h1>
+<p>Последние 200 действий · время Москвы</p>
+{% for r,state in records %}<article>
+<strong>{{r.uid}} · {{'Закрытие очереди' if r.action=='close' else 'Восстановление отчётов'}}</strong>
+<p>{{r.at[:19]|replace('T',' ')}} · {{r.by}} · {{'Подтверждено' if state=='done' else 'Нет подтверждения, требуется сверка'}}</p>
+<p>{{r.note}}</p>
+<details><summary>Операции · {{r.tasks|length}}</summary>
+{% for t in r.tasks %}<div>{{t.data.master}} · {{t.type}} · {{t.data.accepted_at}}</div>{% endfor %}
+{% for line in r.lines %}<p>{{line}}</p>{% endfor %}</details></article>
+{% else %}<p>Решений пока нет.</p>{% endfor %}</main></body></html>

@@ -120,8 +120,14 @@
             .catch(function() { alert('Нет сети'); });
     }
     function readDispute(uid, button) {
-        fetch('/admin/ops/' + encodeURIComponent(uid) + '/read', { method: 'POST', credentials: 'same-origin' })
-            .then(function(response) { return response.json(); })
+        if (button.disabled) return;
+        button.disabled = true;
+        fetch('/admin/ops/read', { method: 'POST', credentials: 'same-origin',
+            body: new URLSearchParams({uid: uid, csrf: {{ csrf|tojson }}}) })
+            .then(function(response) {
+                if (response.redirected) throw new Error('Войди в админку заново');
+                return response.json().catch(function() { throw new Error('Ошибка ответа сервера HTTP ' + response.status); });
+            })
             .then(function(data) {
                 if (!data.success) {
                     alert(data.error || 'Не отметилось');
@@ -130,7 +136,8 @@
                 var box = button ? button.closest('.remind') : null;
                 if (box) box.remove();
             })
-            .catch(function() { alert('Нет сети'); });
+            .catch(function(err) { alert(err.message || 'Не удалось отметить уведомление'); })
+            .finally(function() { button.disabled = false; });
     }
     document.addEventListener('click', function(event) {
         var button = event.target && event.target.closest ? event.target.closest('[data-read]') : null;

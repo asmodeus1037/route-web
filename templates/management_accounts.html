@@ -11,6 +11,7 @@
 <body class="ui ui-management management-body">
 <main class="management-page">
     <h1>Учётные записи</h1>
+    <p><a href="/admin/accounts/payroll/month">Смены, ставки и расчёт выплат за месяц →</a></p>
     {% set management_section = 'accounts' %}{% include 'management_nav.html' %}
     {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
     <section class="management-card">

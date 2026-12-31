@@ -1,0 +1,31 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Расчёт за месяц · Менеджмент</title>
+<link rel="stylesheet" href="/static/css/management.css">
+<style>
+.pay{max-width:1050px;margin:auto;padding:18px;color:#172e46;font:16px/1.5 system-ui}
+.pay article{background:white;border:1px solid #cad9e7;border-radius:16px;padding:20px;margin:18px 0}
+.pay form,.numbers{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
+.pay label{display:grid;font-size:14px}.pay input,.pay button{font:inherit;padding:9px;border:1px solid #a6bdd4;border-radius:8px;max-width:100%}
+.pay button{background:#006ba3;color:white;cursor:pointer}.numbers{background:#eef6fe;padding:14px;border-radius:10px}
+.pay h2{margin-top:0}.pay details{margin:12px 0;color:#804100;overflow-wrap:anywhere}
+</style></head><body class="management-body"><main class="pay">
+<a href="/admin/accounts">← Учётные записи</a><h1>Предварительный расчёт</h1>
+<form><label>Месяц<input type="month" name="month" value="{{month}}" required></label><button>Показать</button></form>
+<p>Настройки действуют на выбранный месяц. План зависит от длительности смены. Оплата считается по минутам выездных отчётов. Смены без времени не оплачены в этом расчёте. Прочерк означает нехватку данных.</p>
+{% if unknown %}<p>Не удалось связать с выездным мастером строки дебрифов {{ unknown|join(', ') }}. Они исключены.</p>{% endif %}
+{% for c in cards %}<article id="person-{{loop.index0}}">
+<h2>{{c.person.name}} · {{c.person.group}}</h2>
+<div class="numbers"><span>План {{c.plan}} ч</span><span>Факт {{c.actual if c.actual != none else '—'}} ч</span>
+<span>За часы {{c.pay if c.pay != none else '—'}} ₽</span><strong>К выплате {{c.total if c.total != none else '—'}} ₽</strong></div>
+{% if c.person.field %}
+<p>{{c.costs[0]}} км · <b>ГСМ {{c.costs[1]}} ₽</b> (топливо {{c.costs[2]}}, амортизация {{c.costs[3]}}, ТО {{c.costs[4]}})</p>
+{% if c.notes %}<details open><summary>Из дебрифов · проверь и внеси общую сумму вручную</summary>{% for n in c.notes %}<div>{{n}}</div>{% endfor %}</details>{% endif %}
+{% endif %}
+{% if c.warnings %}<details><summary>Проверить перед выплатой ({{c.warnings|length}})</summary>{{c.warnings|join(' / ')}}</details>{% endif %}
+<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="key" value="{{c.person.key}}"><input type="hidden" name="version" value="{{c.cfg.version|default('')}}">
+<label>Смена, мин<input type="number" name="duration" min="1" max="1440" required value="{{c.duration}}"></label>
+<label>Ставка, ₽/ч<input name="rate" inputmode="decimal" value="{{c.cfg.rate|default('')}}"></label>
+{% if c.person.field %}<label>Доп. расходы за месяц, ₽<input name="extra" inputmode="decimal" value="{{c.cfg.extra|default('0')}}"></label><label>За что<input name="note" maxlength="500" value="{{c.cfg.note|default('')}}"></label>{% endif %}
+<button>Сохранить расчёт</button></form></article>{% endfor %}
+</main></body></html>

@@ -7,7 +7,7 @@
     <title>График смен</title>
     <link rel="stylesheet" href="/static/css/page-caret.css?v=2">
     <link rel="stylesheet" href="/static/css/field-schedule.css?v=1">
-    <script defer src="/static/js/field-schedule.js?v=4"></script>
+    <script defer src="/static/js/field-schedule.js?v=5"></script>
 </head>
 <body>
 {% if session.role=='admin' and not embedded %}{% include 'management_nav.html' %}{% endif %}
@@ -70,11 +70,10 @@
     <p id="shift-error" role="alert"></p>
     <button type="button">Закрыть</button> <button type="submit">Сохранить в графике</button>
     </form></dialog>
-    <details open class="hoursbox"><summary>Часы и обеспеченность смен</summary>
+    <details open class="hoursbox"><summary>Обеспеченность смен</summary>
     <label>Минимум на выезде <input id="field-min" type="number" min="0" max="99" value="1"></label>
     <label>В цеху <input id="shop-min" type="number" min="0" max="99" value="1"></label>
-    <p id="shortage"></p><div id="hours"></div>
-    <small>План по 10 ч за смену. Факт по интервалам из отчётов выезда. Пробелы в отчётах и цех без отметок времени не включены.</small></details>
+    <p id="shortage"></p></details>
     <p id="shift-saved" role="status"></p>
     <div class="sheet-scroll" tabindex="0" role="region" aria-label="График на месяц, прокрутка по горизонтали">
         <table class="sheet">

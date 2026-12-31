@@ -12,7 +12,8 @@
 <body class="ui ui-admin-page">
 <div class="container">
     <p><a href="/admin">← В админку</a></p>
-    <h1>Не дошло до таблицы</h1>
+    <h1>{{ 'Центр сверки' if queue_only else 'Не дошло до таблицы' }}</h1>
+    <p><a href="/admin/pending/archive">Журнал решений →</a></p>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p>{% if queue_only %}Показаны отдельные операции. У одной заявки их может быть несколько. <a href="/admin/pending">Все проблемы записи</a>{% else %}<a href="/admin/pending?queue=1">Очередь заявок</a>{% endif %} Если указано «Нужна сверка записи», проверьте соответствующий лист. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
     <p><strong>Ждут отправки или проверки · {{ rows|length }}</strong></p>
@@ -25,6 +26,29 @@
                 (ДС {{ entry.darks or '—' }}, {{ 'закрыта' if entry.status == 'done' else 'открыта' }}){% if not loop.last %} · {% endif %}{% endfor %}</li>
         {% endfor %}</ul>
     </details>
+    {% endif %}
+    {% if queue_only and rows %}
+    <section aria-label="Сверка заявок" id="review-center" data-csrf="{{ csrf }}">
+    <style>
+    #review-center details{padding:16px;margin:12px auto;background:white;border:1px solid #d7e4ef;border-radius:14px}
+    #review-center summary{cursor:pointer;font-weight:700;margin-bottom:12px}
+    #review-center form{display:grid;gap:12px;padding:12px;background:#f1f6fb;border-radius:10px}
+    #review-center textarea{width:100%;box-sizing:border-box;padding:10px;font:inherit}
+    </style>
+      <h2>Сверка по заявкам</h2>
+      {% for uid, group in rows|groupby('uid', case_sensitive=true) %}
+      <details open>
+        <summary>{{ uid or 'Без ID' }} · операций {{ group|length }}</summary>
+        {% if uid %}<button type="button" class="btn btn-view" data-check-uid="{{uid}}">Сверить с Транзитом, отчётами и ВВ аренда</button>
+        <div role="status"></div>{% endif %}
+        <ol>{% for op in group %}<li>{{ op.master or '—' }} · {{ op.what }} · {{ op.reason or 'Проверка недоступна' }}</li>{% endfor %}</ol>
+        {% if group[0].reason == 'ID отсутствует в исходных листах' %}
+        <p>Перед повтором сверь журнал Транзита, отчёт мастера и рамы в «ВВ аренда». Совпадения госномера недостаточно.</p>
+        {% endif %}
+      </details>
+      {% endfor %}
+    </section>
+    <script defer src="/static/js/queue-review.js?v=1"></script>
     {% endif %}
     {% for message in get_flashed_messages() %}<p class="ui-notice" role="status">{{ message }}</p>{% endfor %}
     {% if notice %}<p class="ui-notice" role="status">{{ notice }}</p>{% endif %}

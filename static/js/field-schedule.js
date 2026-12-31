@@ -72,28 +72,16 @@
     let saving=false;
     const until=form.elements.until, pattern=form.elements.pattern;
     const minField=document.querySelector('#field-min'),minShop=document.querySelector('#shop-min');
-    function minutes(text){
-        const m=/(?:^|\s)(\d{1,2}):(\d\d)/.exec(text);
-        return m?Number(m[1])*60+Number(m[2]):null;
-    }
     function summary(){
-        const groups={field:{},shop:{}},out=document.querySelector('#hours');
-        out.replaceChildren();
+        const groups={field:{},shop:{}};
         for(const row of grid.querySelectorAll('[data-person]')){
-            let plan=0,total=0,reports=0;
             const team=row.closest('tbody').dataset.group;
             for(const c of row.querySelectorAll('.cell')){
                 const d=Number(c.dataset.date.slice(-2)),type=c.dataset.mark==='Ц'?'shop':team;
                 if(c.dataset.working==='1'||c.dataset.mark==='Ц'){
                     groups[type][d]=(groups[type][d]||0)+1;
-                    plan+=c.dataset.mark==='Ц'?10:10*Number(c.dataset.mark.replace(',','.'));
                 }
-                const a=minutes(c.dataset.start),b=minutes(c.dataset.end);
-                if(a!==null&&b!==null&&a!==b){total+=(b-a+1440)%1440;reports++}
             }
-            const span=document.createElement('span');
-            span.textContent=row.querySelector('.name').textContent.trim()+' · план '+plan+' ч · факт '+(reports?(total/60).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ч':'—');
-            out.append(span);
         }
         const warnings=[];
         for(const [team,min,title] of [['field',minField,'Выезд'],['shop',minShop,'Цех']]){

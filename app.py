@@ -3574,14 +3574,18 @@ def flush_queue_locked():
 # ============================================================
 # ЗАПИСЬ В "ОТЧЕТ МАСТЕРА"
 # ============================================================
-def write_to_report(tasks):
+def write_to_report(tasks, recovery=None):
     try:
         sheet_client = get_sheet_client()
         try:
             report_sheet = sheet_client.worksheet("Отчет мастера")
         except gspread.exceptions.WorksheetNotFound:
+            if recovery is not None:
+                raise
             report_sheet = sheet_client.add_worksheet("Отчет мастера", 100, 20)
         if not report_sheet.row_values(1):
+            if recovery is not None:
+                raise ValueError('Нет заголовка отчёта')
             headers = ['Дата выполнения', 'Мастер', 'ID заявки', 'Госномер', 'Описание',
                        'Тип техники', 'Количество', 'Статус', 'Запчасти', 'Комментарий',
                        'Номер даркстора', 'Время создания заявки', 'Статус обработки', 'ID результата']
@@ -3589,6 +3593,13 @@ def write_to_report(tasks):
                 report_sheet.add_cols(len(headers) - report_sheet.col_count)
             report_sheet.update(values=[headers], range_name='A1:N1')
         current_rows = report_sheet.get_all_values()
+        if recovery is not None:
+            if not current_rows or _sheet_cell(current_rows[0],13) != 'ID результата':
+                raise ValueError('Проверь заголовок отчёта')
+            if any(_sheet_cell(row,13) in recovery or _sheet_cell(row,2)==tasks[0]['uid']
+                   and _sheet_cell(row,1)==t['data']['master'] and _sheet_cell(row,7)==report_label(t)
+                   for row in current_rows[1:] for t in tasks):
+                raise ValueError('Отчёт изменился')
         if current_rows and len(current_rows[0]) > 13 and current_rows[0][13] not in ('','ID результата'):
             raise ValueError('В «Отчет мастера» столбец N занят. Нужна сверка.')
         if report_sheet.col_count < 14:
@@ -3614,6 +3625,8 @@ def write_to_report(tasks):
                 ticket = uid_index[uid]['ticket']
             if not ticket:
                 ticket = find_cached_ticket(uid) or {}
+            if recovery is not None:
+                ticket = recovery[report_task_key(task)]
             if not ticket:
                 logger.warning(f"Заявка {uid} не найдена в кэше, в отчёт пишем то, что пришло от мастера")
             
@@ -5647,7 +5660,7 @@ def admin_ops():
         if row.get('kind') == 'dispute':
             row.update(dispute_details(row))
         shown.append(row)
-    return render_template('admin_ops.html', items=shown)
+    return render_template('admin_ops.html', items=shown, csrf=csrf_token())
 
 @app.route('/admin/ops/<uid>/file')
 @login_required
@@ -5679,6 +5692,17 @@ def admin_ops_ack(uid):
     if not found:
         return jsonify({'success': False, 'error': 'Напоминание не найдено'})
     return jsonify({'success': True})
+
+@app.route('/admin/ops/read', methods=['POST'])
+@login_required
+def admin_ops_read_form():
+    if session.get('role') != 'admin' or not secrets.compare_digest(
+            csrf_token().encode(), request.form.get('csrf', '').encode()):
+        return jsonify(success=False, error='Обнови страницу и войди как администратор'), 403
+    uid = request.form.get('uid')
+    if not uid:
+        return jsonify(success=False, error='Нет номера уведомления'), 400
+    return admin_ops_read(uid)
 
 @app.route('/admin/ops/<uid>/read', methods=['POST'])
 @login_required
@@ -7119,6 +7143,48 @@ def pending_delivery_rows():
                          'note': body.get('text') or str(body.get('fields') or body.get('body') or body)})
     return rows, queue_data.get('last_error') or '', queue_data.get('last_error_at') or ''
 
+@app.get('/admin/pending/evidence')
+@login_required
+def pending_evidence():
+    if session.get('role') != 'admin':
+        abort(403)
+    uid = request.args.get('uid', '').strip()
+    if not uid or len(uid) > 128:
+        abort(400)
+    try:
+        ticket = live_ticket_rows({uid})
+        response = get_sheet_client().values_batch_get(
+            ["'Отчет мастера'!C:C", "'Эвакуация Транзит'!A:L"])['valueRanges']
+        reports, transit = [part['values'] for part in response]
+        if reports[0][0] != 'ID заявки' or transit[0][2] != 'ID заявки':
+            raise ValueError
+        hits = [i for i, r in enumerate(reports, 1) if r and str(r[0]).strip() == uid]
+        moves = [(i, r) for i, r in enumerate(transit, 1) if len(r)>2 and str(r[2]).strip()==uid]
+        details = []
+        if moves:
+            fleet = get_gspread_client().open_by_key(IOT_VEHICLES_SHEET_ID).values_get(
+                "'Учет вело ВВ'!A:E")['values']
+            if not fleet:
+                raise ValueError
+            for i,r in moves:
+                details.append(f'Транзит · строка {i} · {r[0]} · ДС {_sheet_cell(r,4)}')
+                for label,col in [('Забрали',5),('Отдали',8)]:
+                    frame = str(_sheet_cell(r,col)).strip()
+                    matches = [(j,b) for j,b in enumerate(fleet,1)
+                               if frame and b and str(b[0]).strip().casefold()==frame.casefold()]
+                    if len(matches)!=1:
+                        details.append(f'{label} · {frame} · проверь раму, совпадений {len(matches)}')
+                        continue
+                    j,b = matches[0]
+                    details.append(f'{label} · {frame} · ВВ аренда, строка {j} · сейчас {_sheet_cell(b,4) or "место неизвестно"} · гос {_sheet_cell(b,1) or "—"} · IoT {_sheet_cell(b,2) or "—"}')
+        source = 'не найден' if uid not in ticket else 'повторяется' if not ticket[uid] else 'найден'
+        return jsonify(lines=[f'ID в заявках · {source}', f'Отчётов мастера по ID · {len(hits)}',
+                              f'Записей Транзита · {len(moves)}', *details,
+                              'Проверка только для чтения. Перемещение само по себе не подтверждает запись отчёта.']), 200, {'Cache-Control':'no-store'}
+    except Exception:
+        return jsonify(error='Не удалось сверить все источники. Повтори проверку позже.'),503
+
+
 @app.route('/admin/pending', methods=['GET', 'POST'])
 @login_required
 def admin_pending():
@@ -7465,6 +7531,21 @@ def schedule_roster(title):
     if _roster_book is None:
         _roster_book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
     return shift_editor.snapshot(_roster_book,title)
+
+
+def payroll_source(month):
+    from payroll import expenses
+    users = active_accounts()
+    roster = schedule_roster(schedule_month_title(month))
+    reports = get_sheet_client().values_get("'Ежедневный отчет'!A2:D").get('values', [])
+    _, people = field_calendar(roster, (tuple(_sheet_cell(r,i) for i in range(4)) for r in reports),
+                               shift_report_items(), month, get_msk_now().date(), accounts=users)
+    sheet = get_gspread_client().open_by_key(DEBRIEF_BOOK_ID).get_worksheet_by_id(1490061717)
+    records, unknown = expenses(sheet.get('A:P'), month, users)
+    return people, records, unknown
+
+
+app.config['PAYROLL_SOURCE'] = payroll_source
 
 
 def shop_shifts():
@@ -10874,6 +10955,8 @@ ensure_queue_thread()
 
 import phone_sync
 phone_sync.install(sys.modules[__name__])
+import queue_review
+queue_review.install(sys.modules[__name__])
 import shift_editor
 shift_editor.install(sys.modules[__name__])
 import admin_inbox

@@ -410,3 +410,57 @@ def disposal_photo(key):
         abort(404)
     folder = 'rehearsal_photos' if rehearsal.enabled() else 'pilot_disposal_photos'
     return send_file(directory() / folder / item['id'], mimetype=item['mime'], max_age=0)
+
+@management_bp.route('/admin/accounts/payroll/month', methods=['GET','POST'])
+def payroll_page():
+    from payroll import amount, estimate
+    now = datetime.now(MSK)
+    period = request.args.get('month', now.strftime('%Y-%m'))
+    if not re.fullmatch(r'20\d\d-(0[1-9]|1[0-2])', period):
+        abort(400)
+    month = datetime.strptime(period, '%Y-%m').date()
+    try:
+        people, records, unknown = current_app.config['PAYROLL_SOURCE'](month)
+    except Exception:
+        return 'Не удалось проверить график, отчёты или дебрифы за выбранный месяц. Расчёт недоступен.', 503
+    keys = [p['key'] for p in people]
+    if not keys or len(keys) != len(set(keys)):
+        return 'Проверь состав и повторы ФИО в расписании', 409
+    folder = directory() / 'private_payroll'
+    path = folder / (period + '.json')
+    with locked(folder, 'payroll'):
+        data = load_object(path)
+        if request.method == 'POST':
+            form = request.form
+            key = form.get('key')
+            if key not in keys:
+                abort(400)
+            field = people[keys.index(key)]['field']
+            if not field and ('extra' in form or 'note' in form):
+                abort(403)
+            if form.get('version') != data.get(key, {}).get('version',''):
+                return 'Расчёт уже изменили. Обнови страницу.',409
+            try:
+                duration = int(form['duration'])
+                if not 1 <= duration <= 1440:
+                    raise ValueError
+                cfg = dict(duration=duration, rate=str(amount(form['rate'])) if form['rate'] else '',
+                           version=secrets.token_hex(12))
+                if field:
+                    cfg.update(extra=str(amount(form.get('extra') or '0')),note=form.get('note','').strip())
+                    if len(cfg['note']) > 500:
+                        raise ValueError
+            except ValueError:
+                return 'Проверь длительность смены и суммы',400
+            data[key] = cfg
+            save_object(path,data)
+            return redirect(url_for('management.payroll_page', month=period, _anchor='person-'+str(keys.index(key))))
+    cards = [estimate(p,data.get(p['key'],{}),records.get(p['key'],[])) for p in people]
+    return render_template('payroll.html',cards=cards,month=period,csrf=csrf_token(),unknown=unknown)
+
+
+@management_bp.after_request
+def payroll_no_cache(response):
+    if request.endpoint == 'management.payroll_page':
+        response.headers['Cache-Control'] = 'private, no-store'
+    return response
