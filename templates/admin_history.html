@@ -55,12 +55,12 @@
     <div class="chips">
         <a class="chip {% if not master %}on{% endif %}" href="{{ url_for('admin_history', q=query) }}">Все</a>
         {% for name in masters %}
-        <a class="chip {% if master == name %}on{% endif %}" href="{{ url_for('admin_history', master=name, q=query) }}">{{ name }}</a>
+        <a class="chip {% if master == name %}on{% endif %}" href="{{ url_for('admin_history', master=name, q=query) }}">{{ name|replace("Даниил","Данил") }}</a>
         {% endfor %}
     </div>
     {% if detail %}
     <p><a class="back" href="/admin/history{% if master %}?master={{ master }}{% endif %}">← Все маршруты</a></p>
-    <h2>{{ master }} · {{ detail.title }}</h2>
+    <h2>{{ master|replace("Даниил","Данил") }} · {{ detail.title }}</h2>
     {% if detail.report %}<p>Отчёт за этот день написан.</p>{% else %}<p class="bad">Отчёт за этот день не написан.</p>{% endif %}
     {% if not detail.saved_assignment %}
     <p class="lead">План на эту дату не был сохранён. Ниже доступны записи журнала работ.</p>
@@ -123,7 +123,7 @@
         {% for row in items %}
         <tr>
             <td>{{ row.timestamp }}</td>
-            <td>{{ row.master }}</td>
+            <td>{{ row.master|replace("Даниил","Данил") }}</td>
             <td>{{ row.gos or '—' }}{% if row.uid %}<div class="note">Заявка {{ row.uid }}</div>{% endif %}</td>
             <td>{{ row.desc or '—' }}</td>
             <td><strong>{{ row.label or '—' }}</strong>{% if row.detail %}<div class="note">{{ row.detail }}</div>{% endif %}</td>

@@ -40,9 +40,9 @@ summary { cursor: pointer; font-weight: 650; }
     <label>По <input type="date" name="end" value="{{ end }}" required></label>
     <label>Мастер <select name="master">
         <option value="">Все</option>
-        {% if master and (not report or master not in report.masters) %}<option selected>{{ master }}</option>{% endif %}
+        {% if master and (not report or master not in report.masters) %}<option selected value="{{ master }}">{{ master|replace("Даниил","Данил") }}</option>{% endif %}
         {% if report %}{% for name in report.masters %}
-        <option {% if name == master %}selected{% endif %}>{{ name }}</option>
+        <option value="{{ name }}" {% if name == master %}selected{% endif %}>{{ name|replace("Даниил","Данил") }}</option>
         {% endfor %}{% endif %}
     </select></label>
     <button type="submit">Показать</button>

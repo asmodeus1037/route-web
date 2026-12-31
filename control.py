@@ -109,6 +109,9 @@ def install(site):
     app = site.app
 
     @app.context_processor
+    def page_counts():
+        return counts() if request.endpoint=='admin_control' else {}
+
     def counts():
         if session.get('role') != 'admin':
             return {}

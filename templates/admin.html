@@ -175,7 +175,7 @@
             <option value="all">Все</option>
             <option value="unassigned">Не назначены</option>
             {% for m in masters %}
-            <option value="{{ m }}">{{ m }}</option>
+            <option value="{{ m }}">{{ m|replace("Даниил","Данил") }}</option>
             {% endfor %}
         </select>
         <label>Источник:</label>
@@ -206,7 +206,7 @@
     </div>
 
     <div class="sync-bar">
-        <div class="info">👥 Мастера: <strong>{{ masters|join(', ') }}</strong></div>
+        <div class="info">👥 Мастера: <strong>{{ masters|join(', ')|replace('Даниил','Данил') }}</strong></div>
         <div class="status" id="syncStatus">✅ Готово</div>
         <div class="spinner" id="syncSpinner"></div>
     </div>
@@ -465,6 +465,6 @@
         now: '{{ now }}'
     };
 </script>
-<script src="/static/js/admin.js?v=47"></script>
+<script src="/static/js/admin.js?v=48"></script>
 </body>
 </html>

@@ -6139,6 +6139,8 @@ def restrict_workshop_accounts():
 @app.after_request
 def no_store_master_pages(response):
     response.headers['X-Route-Domain'] = 'dev'
+    if request.endpoint in ('static','static_files') and request.args.get('v') and request.path.endswith(('.css','.js')) and response.status_code==200:
+        response.headers['Cache-Control']='private, max-age=3600'
     if request.path.startswith(('/master', '/shop', '/admin/accounts', '/admin/registry', '/admin/field-schedule', '/login')):
         response.headers['Cache-Control'] = 'no-store'
     return response
@@ -6180,9 +6182,10 @@ def admin_panel():
         save_admin_cache(tickets)
         cache_data = get_admin_cache()
     try:
-        load_darks_reference(force=True)
-    except Exception:
         load_darks_reference()
+    except Exception:
+        if not darks_ref:
+            raise
     directions = rebucket_admin(cache_data.get('directions') or {})
     for group in directions.values():
         for ticket in group['tickets']:
@@ -6203,7 +6206,7 @@ def admin_panel():
             'address': (info or {}).get('address') or '',
         }
     state = db.status()
-    active = db.count_active_tickets() if state.get('configured') else None
+    active = admin_inbox.active_count(db) if state.get('configured') else None
     state = db.status()
     if not state.get('configured'):
         db_line = 'База не настроена. Сайт работает через таблицу.'
@@ -6211,29 +6214,18 @@ def admin_panel():
         db_line = 'База не отвечает: ' + str(state.get('last_error'))[:180]
     elif state.get('connected'):
         if active is None:
-            active_text = 'активные заявки не посчитались'
+            active_text = 'считаем активные заявки'
         else:
             active_text = f'Активных заявок: {active} (все, кроме «Выполнено»)'
         db_line = f"База на связи. {active_text}. Последняя запись: {state.get('last_sync') or 'ещё не было'}."
     else:
         db_line = 'База ещё не ответила. Если так и останется, на Amvera проверьте, что база запущена.'
-    try:
-        ops_open = ops_alert_count()
-    except Exception:
-        ops_open = 0
-    try:
-        pending_open = len(pending_delivery_rows()[0])
-    except Exception:
-        pending_open = 0
     return render_template('admin.html',
                           directions=directions,
                           masters=field_masters(),
                           darks_people=darks_people,
                           curator_sent=curator_sent_map(),
                           db_line=db_line,
-                          ops_open=ops_open,
-                          pending_open=pending_open,
-                          replacement_waiting=replacement_waiting_count(),
                           now=get_msk_now().strftime('%H:%M:%S'))
 
 # ============================================================
@@ -6319,7 +6311,7 @@ def api_queue_status():
         if uid and uid not in uids:
             uids.append(uid)
     result = {'success': True, 'count': len(tasks), 'uids': uids}
-    if session.get('role') == 'admin':
+    if session.get('role') == 'admin' and request.args.get('inbox')!='1':
         result['replacement_waiting'] = replacement_waiting_count()
     return jsonify(result)
 
@@ -7445,7 +7437,7 @@ def schedule_roster(title):
     global _roster_book
     if _roster_book is None:
         _roster_book = get_gspread_client().open_by_key('1HiUNr3UgILMCWaiqDIzoFyU7zYAXoUh90OIwpRPMwIc')
-    return _roster_book.values_get(f"'{title}'!A1:AJ80")['values']
+    return shift_editor.snapshot(_roster_book,title)
 
 
 def shop_shifts():
@@ -7453,8 +7445,8 @@ def shop_shifts():
     month=today.replace(day=1)
     title=schedule_month_title(month)
     rows,_=cached_schedule_data(_roster_rows,title,180,lambda:schedule_roster(title))
-    _,people=field_calendar(rows or [],[],[],month,today,team='shop',accounts=active_accounts())
-    return {p['key']:sum(d['working'] and d['day']<=today for d in p['days']) for p in people}
+    _,people=field_calendar(rows or [],[],[],month,today,accounts=active_accounts())
+    return {p['key']:sum((d['mark']=='Ц' if p['field'] else d['working']) and d['day']<=today for d in p['days']) for p in people if not p['field'] or any(d['mark']=='Ц' for d in p['days'])}
 
 
 app.config['SHOP_SHIFTS']=shop_shifts
@@ -7495,7 +7487,7 @@ def admin_field_schedule():
         dates, people = [], []
     return render_template('admin_field_schedule.html', title=title, selected=selected, today=today,
                            previous=previous, following=following, dates=dates, people=people,
-                           warning=warning, team=team, embedded=embedded)
+                           warning=warning, team=team, embedded=embedded, edit_csrf=csrf_token(), editable=fresh)
 
 
 @app.get('/api/admin/field-schedule/reports')
@@ -10866,6 +10858,10 @@ ensure_queue_thread()
 
 import phone_sync
 phone_sync.install(sys.modules[__name__])
+import shift_editor
+shift_editor.install(sys.modules[__name__])
+import admin_inbox
+admin_inbox.install(sys.modules[__name__])
 import workshop_admin
 workshop_admin.install(sys.modules[__name__])
 import bike_passport

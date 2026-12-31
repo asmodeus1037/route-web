@@ -11,27 +11,63 @@
     const active = links.find(link => {
         const url = new URL(link.href);
         if (url.pathname !== current.pathname) return false;
-        return ['view', 'tool'].every(key => url.searchParams.get(key) === current.searchParams.get(key));
+        return ['view', 'tool','warehouse'].every(key => url.searchParams.get(key) === current.searchParams.get(key));
     }) || links.find(link => link.pathname === current.pathname);
     if (active) {
         active.setAttribute('aria-current', 'page');
         active.closest('details').open = true;
     }
-    async function refreshCounts() {
-        if (document.hidden) return;
-        try {
-            const response = await fetch('/admin/control/counts', {cache: 'no-store'});
-            if (!response.ok || response.redirected) return;
-            const counts = await response.json();
-            for (const badge of shell.querySelectorAll('[data-vb-count]')) {
-                badge.textContent = counts[badge.dataset.vbCount];
-            }
-        } catch {
-            // Keep the last confirmed counts during a connection loss.
+    const inbox=shell.querySelector('#vb-inbox'),feed=shell.querySelector('#vb-feed');
+    const msg=shell.querySelector('#vb-msg'),clear=shell.querySelector('#vb-clear');
+    let seenItems=[],controller;
+    function badge(el,n){el.hidden=!n;el.textContent=n||''}
+    function paint(data){
+        seenItems=data.items;
+        clear.disabled=!seenItems.length;
+        msg.textContent=data.errors.length?'Часть источников недоступна. Повторим проверку.':seenItems.length?'':'Новых уведомлений нет';
+        badge(shell.querySelector('#vb-bell b'),seenItems.length|| (data.errors.length?'!':0));
+        shell.querySelector('#vb-bell').setAttribute('aria-label','Уведомления · '+seenItems.length);
+        badge(shell.querySelector('.vb-count b'),seenItems.filter(x=>x.path.startsWith('/admin/control')).length);
+        for(const a of links){
+            const n=seenItems.filter(x=>x.path===a.getAttribute('href')).length;
+            badge(a.querySelector('b'),n);
+        }
+        for(const group of side.querySelectorAll('details')){
+            let b=group.querySelector('summary b');
+            if(!b){b=document.createElement('b');group.querySelector('summary').append(b)}
+            badge(b,[...group.querySelectorAll('a b')].reduce((n,x)=>n+Number(x.textContent),0));
+        }
+        feed.replaceChildren();
+        for(const item of seenItems){
+            const row=document.createElement('div'),a=document.createElement('a'),btn=document.createElement('button');
+            a.href=item.path;a.textContent=item.kind+' · '+item.title;
+            btn.type='button';btn.textContent='Стереть';btn.onclick=()=>refreshCounts([item.id]);
+            row.append(a,btn);feed.append(row);
         }
     }
-    setInterval(refreshCounts, 60000);
-    document.addEventListener('visibilitychange', refreshCounts);
+    async function refreshCounts(ids){
+        if(!ids&&(document.hidden||controller))return;
+        if(controller)controller.abort();
+        const c=controller=new AbortController();
+        if(ids)feed.inert=clear.disabled=true;
+        const timer=setTimeout(()=>c.abort(),15000);
+        try{
+            const opts={cache:'no-store',signal:c.signal};
+            if(ids)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':shell.dataset.csrf},body:JSON.stringify({ids})});
+            const r=await fetch('/api/admin/inbox',opts);
+            if(!r.ok||r.redirected)throw Error();
+            const data=await r.json();
+            if(controller===c){shell.dataset.csrf=data.csrf;paint(data)}
+        }catch(e){if(controller===c){msg.textContent='Не удалось обновить уведомления. Повтори попытку.';badge(shell.querySelector('#vb-bell b'),'!')}}
+        finally{clearTimeout(timer);if(controller===c){controller=null;feed.inert=false;clear.disabled=!seenItems.length}}
+    }
+    shell.querySelector('#vb-bell').onclick=()=>{menu(false);inbox.showModal();refreshCounts()};
+    shell.querySelector('#vb-dismiss').onclick=()=>inbox.close();
+    clear.onclick=()=>{if(seenItems.length&&confirm('Скрыть все показанные уведомления?'))refreshCounts(seenItems.map(x=>x.id))};
+    refreshCounts();
+    window.addEventListener('pageshow',event=>{if(event.persisted)refreshCounts()});
+    setInterval(()=>refreshCounts(),30000);
+    document.addEventListener('visibilitychange',()=>refreshCounts());
 
     function menu(open) {
         shell.classList.toggle('vb-open', open);

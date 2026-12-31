@@ -682,6 +682,15 @@ def workshop_returns(since):
         return cur.fetchall()
 
 
+def inbox_replacements():
+    with closing(psycopg2.connect(_database_url(), connect_timeout=3)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '3s'")
+        cur.execute("SELECT uid,review->>'state',review->>'version' FROM evacuation_journal "
+                    "WHERE review IS NOT NULL AND registry_sent_at IS NULL "
+                    "AND review->>'state' IS DISTINCT FROM 'archived'")
+        return cur.fetchall()
+
+
 def replacement_reviews(uid=None, sent=False, archived=False):
     with closing(psycopg2.connect(_database_url(), connect_timeout=4)) as conn, conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '8s'")

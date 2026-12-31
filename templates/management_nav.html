@@ -1,7 +1,7 @@
 {% if session.role == 'admin' %}
-<link rel="stylesheet" href="/static/css/vb_nav.css?v=1">
+<link rel="stylesheet" href="/static/css/vb_nav.css?v=2">
 <script defer src="/static/js/bike_links.js?v=1"></script>
-<script defer src="/static/js/vb_nav.js?v=1"></script>
+<script defer src="/static/js/vb_nav.js?v=2"></script>
 {% set sections = [
  ('Выезды','↗',[('/admin','Заявки и маршруты'),('/admin/field-schedule','График смен'),('/admin/history','История ремонтов'),('/admin/replacements','Сверка замен'),('/admin?tool=docs','Документы')]),
  ('Велосипеды','◎',[('/admin?tool=bike-search','Поиск вело'),('/admin/registry','Реестр'),('/admin/corrections','Корректировка вело'),('/shop?view=movement','Перемещения')]),
@@ -12,14 +12,13 @@
  ('Контроль','◉',[('/admin/control','Требуют внимания'),('/admin/control?view=phone','Связь с мастерами'),('/admin/control?view=removal','Причины вывоза'),('/admin/control?view=archive','Архив решений'),('/admin/pending','Не дошло'),('/admin/suspicious','Подозрительные'),('/admin/ops','Уведомления')]),
  ('Настройки','⚙',[('/admin/accounts','Учётные записи')])
 ] %}
-{% set counts = {'Требуют внимания':control_count,'Связь с мастерами':sync_count,'Причины вывоза':removal_count,'Не дошло':pending_open,'Уведомления':ops_open,'Корректировка вело':late_changes} %}
-{% set alerts = {'Замены IoT':'iot','Утилизация':'disposal','Расходники':'supplies'} %}
-<div id="vb-shell">
+<div id="vb-shell" data-csrf="{{inbox_csrf}}">
  <div class="vb-bar">
   <button type="button" aria-controls="vb-side" aria-expanded="false" aria-label="Меню" id="vb-toggle">☰</button>
   <a class="vb-logo" href="/admin"><b>VB</b> Управление</a>
   <button type="button" id="vb-find">Найти инструмент <kbd>Ctrl K</kbd></button>
-  <a aria-label="Контроль" class="vb-count" href="/admin/control"><span>Контроль</span> <b data-vb-count="control_count">{{ control_count }}</b></a>
+  <button id="vb-bell" type="button" aria-label="Уведомления" title="Уведомления">🔔 <b hidden></b></button>
+  <a aria-label="Контроль"  class="vb-count" href="/admin/control"><span>Контроль</span> <b data-vb-count="control_count"></b></a>
  </div>
  <button type="button" id="vb-shade" aria-label="Закрыть меню"></button>
  <nav id="vb-side" aria-label="Разделы управления">
@@ -27,19 +26,17 @@
   <details>
    <summary><i aria-hidden="true">{{icon}}</i>{{name}}</summary>
    {% for path, label in links %}
-    <a href="{{path}}" {% if label in alerts %}data-alert="{{alerts[label]}}" data-always="yes"{% endif %}
+    <a href="{{path}}"
        {% if management_on_dispatch and '?tool=' in path %}data-tool="{{path.split('=')[1]}}"{% endif %}>
      {{label}}
-     {% if label == 'Сверка замен' and management_on_dispatch %}<b id="replacementWaiting" aria-live="polite" {% if not replacement_waiting %}hidden{% endif %}>{{ replacement_waiting or '' }}</b>
-     {% elif label in ['Требуют внимания','Связь с мастерами','Причины вывоза'] %}
-       <b data-vb-count="{{ {'Требуют внимания':'control_count','Связь с мастерами':'sync_count','Причины вывоза':'removal_count'}[label] }}">{{counts[label]}}</b>
-     {% elif counts.get(label) %}<b>{{counts[label]}}</b>{% endif %}
+     <b hidden data-inbox-link></b>
     </a>
    {% endfor %}
   </details>
  {% endfor %}
  </nav>
- <dialog id="vb-tools" aria-label="Поиск инструмента">
+ <dialog id="vb-inbox"><button type="button" id="vb-dismiss">Закрыть</button><button id="vb-clear" type="button">Стереть все</button><h3>Уведомления</h3><p>Удаление скрывает оповещение только у тебя. Сама заявка останется.</p><div role="status" id="vb-msg">Загрузка…</div><div id="vb-feed"></div></dialog>
+ <dialog id="vb-tools"  aria-label="Поиск инструмента">
   <button type="button" aria-label="Закрыть" id="vb-close">×</button>
   <input type="search" placeholder="Поиск инструмента" aria-label="Поиск инструмента">
   <div id="vb-results"></div>
@@ -48,4 +45,3 @@
 {% else %}
 <nav class="management-nav"><a href="/shop">Мастерская</a></nav>
 {% endif %}
-<script defer src="/static/js/shop_alerts.js"></script>

@@ -192,13 +192,6 @@ def install(site):
             archive.update(lookup=lookup,until=time.monotonic()+120)
         return archive['lookup'].get(plate,{})
 
-    @app.context_processor
-    def correction_alert():
-        if session.get('role')!='admin':
-            return {}
-        waiting = site.operation_journal.pending(KIND, due=False)
-        return {'late_changes': sum(time.time()-p['ts']>=900 for _,p,_ in waiting)}
-
     @app.route('/admin/corrections', methods=['GET','POST'])
     @site.login_required
     def corrections():

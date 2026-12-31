@@ -57,7 +57,7 @@
                 <tr><th>Мастер</th><th>Ремонты</th><th>Замены вело</th><th>Эвакуация</th><th>Вело отсутствовал</th><th>Заменено АКБ</th><th>Заменено З.У.</th><th>Оценка</th><th>В маршруте сейчас</th><th>Другие отметки</th></tr>
                 {% for person in people %}
                 <tr>
-                    <td><strong>{{ person.name }}</strong></td>
+                    <td><strong>{{ person.name|replace("Даниил","Данил") }}</strong></td>
                     <td>{{ person.repairs }}</td>
                     <td>{{ person.replace }}</td>
                     <td>{{ person.evac }}</td>
@@ -78,7 +78,7 @@
                 {% for row in expenses %}
                 <tr>
                     <td>{{ row.date_ru or row.date }}</td>
-                    <td>{{ row.master }}</td>
+                    <td>{{ row.master|replace("Даниил","Данил") }}</td>
                     <td>{{ row.mileage or '—' }}</td>
                     <td>{{ row.expenses }}</td>
                 </tr>
@@ -94,7 +94,7 @@
             <tr>
                 <td>{{ row.date_ru or row.day }} {{ row.time }}</td>
                 <td>{{ row.darks }}</td>
-                <td>{{ row.master }}</td>
+                <td>{{ row.master|replace("Даниил","Данил") }}</td>
                 <td>{{ row.score }}</td>
                 <td>{{ row.comment or '—' }}</td>
                 <td>{{ row.curator }}</td>

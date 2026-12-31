@@ -38,7 +38,8 @@
     }
 
     function description(cell, info) {
-        var text = statusText(cell, info);
+        var text = cell.dataset.mark==='Ц' ? 'Смена в цеху'+(cell.dataset.state==='conflict'?' · Есть выездной отчёт':'') : statusText(cell, info);
+        if(cell.dataset.note)text+=' · '+cell.dataset.note;
         if (cell.dataset.start && cell.dataset.end) {
             text += ' · ' + cell.dataset.start + '–' + cell.dataset.end;
         }
@@ -62,9 +63,38 @@
         detail.hidden = !selected;
         if (!selected) return;
         var info = cellInfo(selected);
+        document.querySelector('#shift-summary').textContent=description(selected,info);
         detail.textContent = info.name + ' · ' + info.date.split('-').reverse().join('.') + ' · ' + description(selected, info);
     }
 
+    const edit=document.getElementById('shift-edit'), form=edit.querySelector('form');
+    const save=form.querySelector('[type=submit]'),error=document.getElementById('shift-error');
+    let saving=false;
+    edit.querySelector('[type=button]').onclick=()=>edit.close();
+    function openEdit(cell){
+        if(saving)return;
+        const info=cellInfo(cell);
+        edit.querySelector('h3').textContent=info.name+' · '+info.date.split('-').reverse().join('.');
+        form.elements.mark.value=cell.dataset.mark==='Н/Н'?'НН':cell.dataset.mark;
+        form.elements.note.value=cell.dataset.note;
+        save.disabled=!cell.dataset.revision || form.elements.mark.selectedIndex<0;
+        error.textContent=save.disabled?'Просмотр без редактирования. Проверь доступность графика и код смены.':'';
+        edit.showModal();
+    }
+    form.onsubmit=async e=>{
+        e.preventDefault();
+        if(saving||save.disabled)return;
+        saving=true;save.disabled=true;
+        const info=cellInfo(selected);
+        try{
+            const r=await fetch('/api/admin/field-schedule/edit',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':schedule.dataset.csrf},
+                body:JSON.stringify({person:info.person,date:info.date,revision:selected.dataset.revision,mark:form.elements.mark.value,note:form.elements.note.value})});
+            const response=await r.json();
+            if(!response.ok){error.textContent=response.error||'Изменение не подтверждено';return}
+            location.reload();
+        }catch(err){error.textContent='Нет подтверждения. Обнови страницу и проверь смену.'}
+        finally{saving=false;save.disabled=false}
+    };
     function select(cell) {
         if (selected) selected.removeAttribute('aria-pressed');
         selected = cell;
@@ -157,7 +187,7 @@
         updateCell(cell);
         cell.addEventListener('mouseenter', function () { loadActivity(cell); }, {once: true});
         cell.addEventListener('focus', function () { loadActivity(cell); }, {once: true});
-        cell.addEventListener('click', function () { select(cell); loadActivity(cell); });
+        cell.addEventListener('click', function () { select(cell); loadActivity(cell); openEdit(cell); });
     });
     setTeam(schedule.dataset.team);
     var today = grid.querySelector('thead .current');

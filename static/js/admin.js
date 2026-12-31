@@ -2,6 +2,7 @@
 // ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ
 // ============================================================
 var DATA = window.__DATA__ || {};
+function masterLabel(value){return value==='Даниил'?'Данил':value;}
 var masters = DATA.masters || [];
 var directionsData = DATA.directions || {};
 var curatorSent = DATA.curatorSent || {};
@@ -156,7 +157,7 @@ function generateNotifyPreview() {
         var curators = (info.curators || '').trim() || 'не указан';
         html += '<div style="padding:12px 0;border-bottom:1px solid #e7e5e4;">';
         html += '<div style="font-weight:800;">' + previewText(group.address) + ' (даркстор ' + previewText(key) + ')</div>';
-        html += '<div>Мастер: ' + previewText(masters.join(', ') || 'не назначен') + '</div>';
+        html += '<div>Мастер: ' + previewText(masters.map(masterLabel).join(', ') || 'не назначен') + '</div>';
         html += '<div>Куратор: ' + previewText(curators) + '</div>';
         html += '<div style="margin-top:6px;">Заявки (' + group.tickets.length + '):</div>';
         for (var n = 0; n < group.tickets.length; n++) {
@@ -584,7 +585,7 @@ function openSendModal() {
         var count = counts[master] || 0;
         var status = count > 0 ? '<span class="send-status sent">✅ ' + count + ' заявок</span>' : '<span class="send-status">❌ нет заявок</span>';
         html += '<div style="padding:8px 12px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;">';
-        html += '<span><strong>' + master + '</strong> ' + status + '</span>';
+        html += '<span><strong>' + masterLabel(master) + '</strong> ' + status + '</span>';
         html += '<button class="btn btn-sm btn-send" onclick="sendRouteTo(\'' + master + '\')"' + (count === 0 ? ' disabled style="opacity:0.5;"' : '') + '>Отправить заявки</button>';
         html += '</div>';
     }
@@ -705,7 +706,7 @@ function openClearMasterModal() {
         var master = masters[j];
         var count = counts[master] || 0;
         html += '<div style="padding:8px 12px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;">';
-        html += '<span><strong>👤 ' + master + '</strong></span>';
+        html += '<span><strong>👤 ' + masterLabel(master) + '</strong></span>';
         html += '<span class="count">' + (count > 0 ? count + ' заявок' : 'нет заявок') + '</span>';
         html += '<button class="btn btn-sm btn-clear-master" onclick="clearMaster(\'' + master + '\')"' + (count === 0 ? ' disabled style="opacity:0.5;"' : '') + '>Снять</button>';
         html += '</div>';
@@ -1883,7 +1884,7 @@ function renderTicketsGrouped(tickets, containerId) {
             html += '<span class="field"><span class="field-label">Мастер</span><select class="master-select" data-uid="' + t.uid + '" data-source="' + t.source + '" onchange="onMasterChange(this)"><option value="">—</option>';
             for (var mi = 0; mi < masters.length; mi++) {
                 var m = masters[mi];
-                html += '<option value="' + m + '"' + (currentMaster === m ? ' selected' : '') + '>' + m + '</option>';
+                html += '<option value="' + m + '"' + (currentMaster === m ? ' selected' : '') + '>' + masterLabel(m) + '</option>';
             }
             html += '</select></span></span>';
             
@@ -1916,7 +1917,7 @@ function renderTicketsGrouped(tickets, containerId) {
         }
         html += '<div class="assign-all-bar"><label>📌 Все:</label><select id="assignMaster_' + group.darks + '"><option value="">—</option>';
         for (var mi2 = 0; mi2 < masters.length; mi2++) {
-            html += '<option value="' + masters[mi2] + '">' + masters[mi2] + '</option>';
+            html += '<option value="' + masters[mi2] + '">' + masterLabel(masters[mi2]) + '</option>';
         }
         html += '</select><button type="button" class="btn btn-success" onclick="assignAllDarks(\'' + String(group.darks).replace(/'/g, '') + '\')">Назначить</button></div>';
         html += '</div>';
@@ -2286,14 +2287,14 @@ document.addEventListener('DOMContentLoaded', function() {
     if (savedBtn) savedBtn.click();
     else renderCurrentTab();
     refreshQueueStatus();
-    setInterval(refreshQueueStatus, 15000);
+    setInterval(function(){if(!document.hidden)refreshQueueStatus()}, 15000);
     var tool = new URLSearchParams(location.search).get('tool');
     if (tool === 'docs') openDocs();
     if (tool === 'bike-search') openBikeSearch();
 });
 
 function refreshQueueStatus() {
-    fetch('/api/queue_status')
+    fetch('/api/queue_status?inbox=1')
         .then(readApi)
         .then(function(data) {
             window.queuedUids = {};

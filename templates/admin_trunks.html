@@ -44,7 +44,7 @@
     <form class="add" method="post">
         <label>Мастер
             <select name="master">
-                {% for master in masters %}<option value="{{ master.name }}">{{ master.name }}</option>{% endfor %}
+                {% for master in masters %}<option value="{{ master.name }}">{{ master.name|replace("Даниил","Данил") }}</option>{% endfor %}
             </select>
         </label>
         <label>Запчасть
@@ -57,7 +57,7 @@
     </form>
     {% for master in masters %}
     <section class="card">
-        <div class="head"><b>{{ master.name }}</b><span>{{ master.total_qty }} шт</span></div>
+        <div class="head"><b>{{ master.name|replace("Даниил","Данил") }}</b><span>{{ master.total_qty }} шт</span></div>
         {% for row in master.rows %}
         <div class="line">
             <span>{{ row.name }}</span>
@@ -92,7 +92,7 @@
     <section class="card">
         <div class="head"><b>История сверок</b></div>
         {% for move in corrections %}
-        <div class="line"><span>{{ move.time }} · {{ move.master }} · {{ move.name }}</span><span>{{ move.action }}</span></div>
+        <div class="line"><span>{{ move.time }} · {{ move.master|replace("Даниил","Данил") }} · {{ move.name }}</span><span>{{ move.action }}</span></div>
         {% else %}
         <p class="lead">Пока без корректировок.</p>
         {% endfor %}
@@ -114,7 +114,7 @@
     </section>
     {% for master in spent_masters %}
     <section class="card">
-        <div class="head"><b>{{ master.name }}</b><span>{{ master.qty }} шт</span></div>
+        <div class="head"><b>{{ master.name|replace("Даниил","Данил") }}</b><span>{{ master.qty }} шт</span></div>
         {% for row in master.rows %}
         <div class="line"><span>{{ row.name }}</span><span>{{ row.qty }} шт</span></div>
         {% else %}

@@ -36,3 +36,13 @@ html:has(#vb-shell) {padding:70px 0 0 246px; box-sizing:border-box; scroll-paddi
 }
 @media(max-width:490px) {#vb-shell .vb-count span {display:none}}
 @media print {#vb-shell {display:none} html:has(#vb-shell) {padding:0}}
+
+#vb-shell b[hidden]{display:none}
+#vb-shell #vb-inbox{max-height:78vh;overflow:auto}
+#vb-shell #vb-feed>div{display:flex;align-items:center;border-top:1px solid #e1e8f1}
+#vb-shell #vb-feed a{flex:1;overflow-wrap:anywhere;min-width:0}
+#vb-shell #vb-inbox button{color:#a22032}
+#vb-shell #vb-dismiss{float:right}
+#vb-shell #vb-bell{white-space:nowrap}
+#vb-shell .vb-bar{box-sizing:border-box}
+@media(max-width:490px){#vb-shell .vb-bar :is(a,button){padding:6px}#vb-shell .vb-count:before{content:'⚠'} #vb-shell #vb-find{min-width:0;overflow:hidden;white-space:nowrap}}

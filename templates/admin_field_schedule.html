@@ -7,12 +7,12 @@
     <title>График смен</title>
     <link rel="stylesheet" href="/static/css/page-caret.css?v=2">
     <link rel="stylesheet" href="/static/css/field-schedule.css?v=1">
-    <script defer src="/static/js/field-schedule.js?v=1"></script>
+    <script defer src="/static/js/field-schedule.js?v=2"></script>
 </head>
 <body>
 {% if session.role=='admin' and not embedded %}{% include 'management_nav.html' %}{% endif %}
 
-<main id="schedule" data-team="{{ team }}" data-today="{{ today.isoformat() }}"
+<main id="schedule" data-csrf="{{edit_csrf}}"  data-team="{{ team }}" data-today="{{ today.isoformat() }}"
       data-reports="{{ url_for('field_schedule_reports', day=selected.isoformat()) }}"
       data-activity="{{ url_for('field_schedule_activity', day=selected.isoformat()) }}">
     {% if not embedded %}<a class="back" href="{{ url_for('admin_panel') }}">← К заявкам</a>{% endif %}
@@ -32,6 +32,27 @@
     {% if warning %}<p class="notice" role="status">{{ warning }}</p>{% endif %}
     {% if people %}
     {% set weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'] %}
+    <p>Нажми на день для просмотра отчёта и изменения смены. Цех учитывается как одна смена без выездного отчёта.</p>
+    <style>
+    #shift-edit{width:min(440px,88vw);max-height:85vh;border:0;border-radius:18px;padding:20px;color:#193654}
+    #shift-edit::backdrop{background:#10294377}
+    #shift-edit :is(select,textarea,button){font:inherit;padding:11px;border-radius:10px;border:1px solid #b8ccdd;background:white;color:inherit}
+    #shift-edit :is(select,textarea){display:block;width:100%;margin:6px 0 16px;box-sizing:border-box}
+    #shift-edit button[type=submit]{background:#0069a2;color:white}
+    .sheet .cell[data-mark="Ц"]{background:#d5f1ff;color:#005b87}
+    #shift-error{color:#a31e31}
+    </style>
+    <dialog id="shift-edit"><form>
+    <h3></h3><p id="shift-summary"></p>
+    <label>Смена<select name="mark">
+    <option value="1">1 · Рабочая смена</option><option value="Ц">Ц · Смена в цеху</option>
+    <option value="В">В · Выходной</option><option value="НН">НН · Неявка</option>
+    <option value="Б">Б · Больничный</option><option value="ОТ">ОТ · Отпуск</option><option value="">Очистить смену</option>
+    </select></label>
+    <label>Примечание в Google Таблице<textarea rows="3" name="note" maxlength="500"></textarea></label>
+    <p id="shift-error" role="alert"></p>
+    <button type="button">Закрыть</button> <button type="submit">Сохранить в графике</button>
+    </form></dialog>
     <div class="sheet-scroll" tabindex="0" role="region" aria-label="График на месяц, прокрутка по горизонтали">
         <table class="sheet">
             <thead><tr>
@@ -51,10 +72,10 @@
                     {% set mark = day.mark or '—' %}
                     <td class="{{ 'off' if mark|upper in ('В', 'ВЫХ') else 'absence' if day.mark and not day.working else '' }} {{ 'monday' if day.day.weekday() == 0 else '' }} {{ 'current' if day.day == today else '' }}" data-day="{{ day.day.day }}">
                         <button class="cell {{ state }}" type="button" data-date="{{ day.day.isoformat() }}"
-                                data-working="{{ 1 if day.working else 0 }}" data-state="{{ state }}"
+                                data-note="{{day.note}}" data-revision="{{day.revision if editable else ''}}" data-mark="{{day.mark}}" data-working="{{ 1 if day.working else 0 }}"  data-state="{{ state }}"
                                 data-start="{{ day.report.start or '' if day.report else '' }}"
                                 data-end="{{ day.report.end or '' if day.report else '' }}">
-                            <span class="mark">{{ mark }}</span><span class="flag" aria-hidden="true">{{ '✓' if state == 'report' else '!' if state == 'conflict' else '' }}</span>
+                            <span class="mark">{{ 'НН' if mark=='Н/Н' else mark }}</span>{% if day.note %}<sup style="color:#0073be">●</sup>{% endif %}<span class="flag" aria-hidden="true">{{ '✓' if state == 'report' else '!' if state == 'conflict' else '' }}</span>
                         </button>
                     </td>
                     {% endfor %}
@@ -66,7 +87,7 @@
     </div>
     <div class="under-sheet">
         <div class="legend">
-            <span><b>1</b> Смена</span><span><b class="off">В</b> Выходной</span><span><b class="absence">ОТ</b> Отпуск / отсутствие</span>
+            <span><b>1</b> Смена</span><span><b>Ц</b> Цех</span><span><b>НН</b> Неявка</span><span><b>Б</b> Больничный</span><span>● Примечание</span><span><b class="off">В</b> Выходной</span><span><b class="absence">ОТ</b> Отпуск / отсутствие</span>
             <span class="field-legend"><b class="ok">✓</b> Смена и отчёт</span>
             <span class="field-legend"><b class="warn">!</b> Отчёт вне смены</span>
             <span class="field-legend"><b class="bad">!</b> Смена без отчёта</span>

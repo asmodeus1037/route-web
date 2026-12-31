@@ -8,7 +8,7 @@ from field_stats import report_time
 MONTHS = ('Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август',
           'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь')
 FIELD_TEAM = {
-    'кочемазов даниил': ('Кочемазов Даниил', ('даниил', 'даниил кочемазов')),
+    'кочемазов даниил': ('Кочемазов Данил', ('даниил', 'данил', 'даниил кочемазов','данил кочемазов','кочемазов данил')),
     'демин алексей': ('Демин Алексей', ('алексей',)),
     'червяков иван': ('Червяков Иван', ('иван',)),
     'чебан сергей': ('Чебан Сергей', ('сергей',)),
@@ -80,6 +80,7 @@ def field_calendar(schedule, reports, local_reports, month, today, team='all', a
         name = person_key(row[name_index]) if len(row) > name_index else ''
         if not name or name in MANAGEMENT or name.startswith(('всего', 'фио', 'итого')):
             continue
+        if name=='кочемазов данил':name='кочемазов даниил'
         is_field = name in roster
         if (team == 'field' and not is_field) or (team == 'shop' and is_field):
             continue
@@ -88,14 +89,15 @@ def field_calendar(schedule, reports, local_reports, month, today, team='all', a
         days = []
         for day in dates:
             col = columns[day.day]
-            mark = str(row[col] or '').strip() if len(row) > col else ''
-            works = bool(re.fullmatch(r'[1-9]\d*(?:[.,]\d+)?', mark))
+            cell=row[col] if len(row)>col else ''
+            mark=str(cell or '').strip()
+            works = (mark=='Ц' and not is_field) or bool(re.fullmatch(r'[1-9]\d*(?:[.,]\d+)?', mark))
             report = confirmed.get((name, day)) if is_field else None
             state = ('report' if report and works else 'conflict' if report else 'off' if not works else
                      'planned' if not is_field else
                      'missing' if day < today else 'today' if day == today else 'planned')
             repairs, replacements = activity.get((name, day), (0, 0))
-            days.append({'day': day, 'mark': mark, 'working': works, 'state': state, 'report': report,
+            days.append({'cell':cell,'note':getattr(cell,'note',''),'revision':getattr(cell,'rev',''),'day': day, 'mark': mark, 'working': works, 'state': state, 'report': report,
                          'repairs': repairs, 'replacements': replacements})
         people.append({'key': name, 'name': roster[name][0] if is_field else str(row[name_index]).strip(),
                        'days': days, 'group': 'Выездные' if is_field else 'Мастерская', 'field': is_field})
