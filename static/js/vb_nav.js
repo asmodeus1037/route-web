@@ -1,4 +1,18 @@
 (() => {
+    window.refreshAdminSection=async function(selector){
+        try{
+            const r=await fetch(location.href,{cache:'no-store'});
+            if(!r.ok||r.redirected)throw Error();
+            const page=new DOMParser().parseFromString(await r.text(),'text/html');
+            const next=page.querySelector(selector),current=document.querySelector(selector);
+            if(!next||!current)throw Error();
+            next.querySelectorAll('#vb-shell,script,link[rel=stylesheet]').forEach(el=>el.remove());
+            const y=scrollY;
+            current.replaceWith(next);
+            window.scrollTo(0,y);
+            return next;
+        }catch(e){alert('Изменение принято. Обновить список не удалось, проверь страницу перед повтором.');return null}
+    };
     const shell = document.getElementById('vb-shell');
     document.body.prepend(shell);
     const toggle = shell.querySelector('#vb-toggle');
@@ -31,11 +45,13 @@
         for(const a of links){
             const n=seenItems.filter(x=>x.path===a.getAttribute('href')).length;
             badge(a.querySelector('b'),n);
+            if(a.getAttribute('href')==='/admin'&&n){a.querySelector('b').textContent=n+' без мастера';a.title='Заявки без назначенного мастера'}
+            a.dataset.total=n;
         }
         for(const group of side.querySelectorAll('details')){
             let b=group.querySelector('summary b');
             if(!b){b=document.createElement('b');group.querySelector('summary').append(b)}
-            badge(b,[...group.querySelectorAll('a b')].reduce((n,x)=>n+Number(x.textContent),0));
+            badge(b,[...group.querySelectorAll('a')].reduce((n,x)=>n+Number(x.dataset.total),0));
         }
         feed.replaceChildren();
         for(const item of seenItems){

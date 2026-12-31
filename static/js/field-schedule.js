@@ -70,6 +70,91 @@
     const edit=document.getElementById('shift-edit'), form=edit.querySelector('form');
     const save=form.querySelector('[type=submit]'),error=document.getElementById('shift-error');
     let saving=false;
+    const until=form.elements.until, pattern=form.elements.pattern;
+    const minField=document.querySelector('#field-min'),minShop=document.querySelector('#shop-min');
+    function minutes(text){
+        const m=/(?:^|\s)(\d{1,2}):(\d\d)/.exec(text);
+        return m?Number(m[1])*60+Number(m[2]):null;
+    }
+    function summary(){
+        const groups={field:{},shop:{}},out=document.querySelector('#hours');
+        out.replaceChildren();
+        for(const row of grid.querySelectorAll('[data-person]')){
+            let plan=0,total=0,reports=0;
+            const team=row.closest('tbody').dataset.group;
+            for(const c of row.querySelectorAll('.cell')){
+                const d=Number(c.dataset.date.slice(-2)),type=c.dataset.mark==='Ц'?'shop':team;
+                if(c.dataset.working==='1'||c.dataset.mark==='Ц'){
+                    groups[type][d]=(groups[type][d]||0)+1;
+                    plan+=c.dataset.mark==='Ц'?10:10*Number(c.dataset.mark.replace(',','.'));
+                }
+                const a=minutes(c.dataset.start),b=minutes(c.dataset.end);
+                if(a!==null&&b!==null&&a!==b){total+=(b-a+1440)%1440;reports++}
+            }
+            const span=document.createElement('span');
+            span.textContent=row.querySelector('.name').textContent.trim()+' · план '+plan+' ч · факт '+(reports?(total/60).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ч':'—');
+            out.append(span);
+        }
+        const warnings=[];
+        for(const [team,min,title] of [['field',minField,'Выезд'],['shop',minShop,'Цех']]){
+            const days=Array.from(grid.querySelectorAll('thead [data-day]')).map(th=>th.dataset.day).filter(d=>(groups[team][d]||0)<Number(min.value));
+            if(days.length)warnings.push(title+' · не хватает людей в дни '+days.join(', '));
+        }
+        document.querySelector('#shortage').textContent=warnings.join(' / ')||'Минимум обеспечен на весь месяц';
+    }
+    for(const input of [minField,minShop]){
+        input.value=localStorage.getItem('vb-'+input.id)||'1';
+        input.onchange=()=>{if(input.value===''||!input.checkValidity())input.value='1';localStorage.setItem('vb-'+input.id,input.value);summary()};
+    }
+    function batch(){
+        const list=Array.from(selected.closest('tr').querySelectorAll('.cell')).filter(c=>c.dataset.date>=selected.dataset.date&&c.dataset.date<=until.value);
+        const n=Number(pattern.value);
+        return list.map((c,i)=>{
+            let mark=form.elements.mark.value;
+            if(n>0){
+                const work=n===5?((new Date(c.dataset.date+'T12:00:00Z').getUTCDay()+6)%7<5):i%(2*n)<n;
+                mark=work?(mark==='Ц'?'Ц':'1'):'В';
+            }
+            return {date:c.dataset.date,mark,revision:c.dataset.revision,note:i===0||form.elements.allnotes.checked?form.elements.note.value:c.dataset.note};
+        });
+    }
+    function preview(){
+        const changes=batch();
+        const multi=changes.length>1;
+        document.querySelector('#allnotes').hidden=!multi;
+        document.querySelector('#shift-preview').textContent=changes.map(r=>r.date.slice(-2)+' '+(r.mark||'—')).join(' · ');
+        for(const opt of form.elements.mark.options)opt.disabled=pattern.value!=='same'&&!['1','Ц'].includes(opt.value);
+        if(pattern.value!=='same'&&form.elements.mark.value!=='Ц')form.elements.mark.value='1';
+        save.disabled=saving||!changes.length||changes.some(c=>!c.revision)||form.elements.mark.selectedIndex<0;
+    }
+    form.onchange=preview;
+    const logbox=document.querySelector('#logbox'),log=document.querySelector('#shift-log');
+    logbox.ontoggle=async()=>{
+        if(!logbox.open)return;
+        const info=cellInfo(selected);
+        log.textContent='Загрузка…';
+        try{
+            const data=await getJson('/api/admin/field-schedule/history?'+new URLSearchParams({person:info.person,month:info.date.slice(0,7)}));
+            log.textContent=data.rows.map(r=>r.date.slice(-2)+' · '+(r.before||'—')+' → '+(r.after||'—')+' · '+r.actor+' · '+r.at+' '+(r.note||'')).join('\n')||'Изменений через редактор пока нет';
+        }catch(e){log.textContent='История недоступна'}
+    };
+    function applyCell(c,r,rev){
+        const mark=r.mark;
+        c.dataset.mark=mark;c.dataset.note=r.note.trim();c.dataset.revision=rev;
+        c.dataset.working=mark==='1'||(mark==='Ц'&&!cellInfo(c).field)?'1':'0';
+        c.querySelector('.mark').textContent=mark||'—';
+        const td=c.closest('td');
+        td.classList.toggle('off',mark==='В');td.classList.toggle('absence',['НН','Б','ОТ'].includes(mark));
+        c.querySelector('sup')?.remove();
+        if(c.dataset.note){const dot=document.createElement('sup');dot.textContent='●';dot.style.color='#0073be';c.append(dot)}
+        const report=['report','conflict'].includes(c.dataset.state);
+        const state=report?(c.dataset.working==='1'?'report':'conflict'):(reportsVerified&&cellInfo(c).field&&mark==='1'&&r.date<schedule.dataset.today?'missing':'');
+        c.dataset.state=state;c.classList.remove('missing','conflict','report');
+        if(state)c.classList.add(state);
+        c.querySelector('.flag').textContent=state==='report'?'✓':state?'!':'';
+        updateCell(c);
+    }
+
     edit.querySelector('[type=button]').onclick=()=>edit.close();
     function openEdit(cell){
         if(saving)return;
@@ -79,21 +164,33 @@
         form.elements.note.value=cell.dataset.note;
         save.disabled=!cell.dataset.revision || form.elements.mark.selectedIndex<0;
         error.textContent=save.disabled?'Просмотр без редактирования. Проверь доступность графика и код смены.':'';
-        edit.showModal();
+        form.elements.allnotes.checked=false;
+        pattern.value='same';logbox.open=false;
+        until.min=until.value=info.date;
+        until.max=cell.closest('tr').querySelector('td:last-child .cell').dataset.date;
+        preview();edit.showModal();
     }
     form.onsubmit=async e=>{
         e.preventDefault();
         if(saving||save.disabled)return;
-        saving=true;save.disabled=true;
+        const changes=batch();
+        if(changes.length>1&&!confirm('Записать '+changes.length+' дней для '+cellInfo(selected).name+'? Существующие смены будут заменены.'))return;
+        saving=true;save.disabled=true;edit.oncancel=e=>e.preventDefault();
+        edit.querySelector('[type=button]').disabled=true;
         const info=cellInfo(selected);
         try{
             const r=await fetch('/api/admin/field-schedule/edit',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF':schedule.dataset.csrf},
-                body:JSON.stringify({person:info.person,date:info.date,revision:selected.dataset.revision,mark:form.elements.mark.value,note:form.elements.note.value})});
+                body:JSON.stringify({person:info.person,changes})});
             const response=await r.json();
             if(!response.ok){error.textContent=response.error||'Изменение не подтверждено';return}
-            location.reload();
+            for(const row of response.rows){
+                const change=changes.find(r=>r.date===row.date);
+                applyCell(selected.closest('tr').querySelector('[data-date="'+row.date+'"]'),change,row.revision);
+            }
+            summary();showDetail();edit.close();
+            document.querySelector('#shift-saved').textContent='Сохранено · '+info.name+' · дней '+changes.length;
         }catch(err){error.textContent='Нет подтверждения. Обнови страницу и проверь смену.'}
-        finally{saving=false;save.disabled=false}
+        finally{saving=false;save.disabled=false;edit.oncancel=null;edit.querySelector('[type=button]').disabled=false}
     };
     function select(cell) {
         if (selected) selected.removeAttribute('aria-pressed');
@@ -132,7 +229,7 @@
                 cell.querySelector('.flag').textContent = state === 'report' ? '✓' : state ? '!' : '';
                 updateCell(cell);
             });
-            reportStatus.textContent = reportsVerified ? '' : 'Архив отчётов недоступен. Показаны подтверждённые записи.';
+            summary();reportStatus.textContent = reportsVerified ? '' : 'Архив отчётов недоступен. Показаны подтверждённые записи.';
             showDetail();
         }).catch(function () {
             reportStatus.textContent = 'Не удалось сверить отчёты выездных.';
@@ -189,7 +286,7 @@
         cell.addEventListener('focus', function () { loadActivity(cell); }, {once: true});
         cell.addEventListener('click', function () { select(cell); loadActivity(cell); openEdit(cell); });
     });
-    setTeam(schedule.dataset.team);
+    summary();setTeam(schedule.dataset.team);
     var today = grid.querySelector('thead .current');
     if (today && today.offsetLeft + today.offsetWidth > grid.clientWidth) {
         grid.scrollLeft = today.offsetLeft - grid.querySelector('.name').offsetWidth - 8;

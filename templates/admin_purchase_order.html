@@ -37,7 +37,7 @@
     <link rel="stylesheet" href="/static/css/ui.css?v=2">
 </head>
 <body class="ui ui-admin-page">
-<div class="page">
+<div class="page" data-order='{{ [order["items"],order.status,order.get("revision",0),order.get("ordered_items",order["items"]),check_required]|tojson }}'>
     <div class="brand"><img src="/static/img/vb.jpg" alt="VB"><a class="back" href="/admin/purchase/orders">← История</a></div>
     <h1>{{ order.id }}</h1>
     {% set management_section = 'stock' %}{% include 'management_nav.html' %}
@@ -151,11 +151,13 @@ function copyOrder() {
     }
     alert(text);
 }
+var orderPlan={{ order.get('ordered_items',order['items'])|tojson }};
+var checkRequired={{ check_required|tojson }};
 function saveOrder() {
     const receiving=!locked && document.getElementById('status').value==='Пришло';
     const check={};
-    if(receiving && {{ check_required|tojson }}){
-        const plan={{ order.get('ordered_items',order['items'])|tojson }};
+    if(receiving && checkRequired){
+        const plan=orderPlan;
         const codes=new Set([...plan,...lines].map(i=>i.article));
         let changes=false;
         const report=Array.from(codes,a=>{
@@ -202,7 +204,12 @@ function submitOrder(check) {
             return;
         }
         if (data.warning) alert(data.warning);
-        location.reload();
+        return refreshAdminSection('body > .page').then(function(page){
+            if(!page)return;
+            const state=JSON.parse(page.dataset.order);
+            lines=state[0];locked=state[1]==='Пришло';revision=state[2];orderPlan=state[3];checkRequired=state[4];
+            renderLines();
+        });
     }).catch(function() { alert('Нет сети'); }).finally(function() { button.disabled = false; });
 }
 renderLines();

@@ -143,12 +143,12 @@ function markDuplicate(uid) {
         body: JSON.stringify({ uid: uid })
     }).then(function(response) { return response.json(); }).then(function(data) {
         alert(data.success ? (data.text || 'Вернул') : (data.error || 'Не вышло'));
-        if (data.success) location.reload();
+        if (data.success) refreshAdminSection('body > .page');
     }).catch(function() { alert('Нет сети'); });
 }
 function hideDispute(uid) {
     fetch('/admin/history/dispute/' + encodeURIComponent(uid) + '/hide', {method: 'POST', credentials: 'same-origin'})
-        .then(function() { location.reload(); });
+        .then(function() { refreshAdminSection('body > .page'); });
 }
 </script>
 </body>

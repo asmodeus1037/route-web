@@ -14,7 +14,7 @@
     <p><a href="/admin">← В админку</a></p>
     <h1>Не дошло до таблицы</h1>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
-    <p>Здесь можно проверить отправку данных в Google и уведомлений кураторам. Если указано «Нужна сверка записи», проверьте соответствующий лист. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
+    <p>{% if queue_only %}Показаны отдельные операции. У одной заявки их может быть несколько. <a href="/admin/pending">Все проблемы записи</a>{% else %}<a href="/admin/pending?queue=1">Очередь заявок</a>{% endif %} Если указано «Нужна сверка записи», проверьте соответствующий лист. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
     <p><strong>Ждут отправки или проверки · {{ rows|length }}</strong></p>
     {% if duplicates %}
     <details class="ui-notice ui-notice--warning">
@@ -35,9 +35,9 @@
     </details>
     {% endif %}
     {% if last_at and error %}<p>Последняя ошибка: {{ last_at }}</p>{% endif %}
-    <form method="post">
+    {% if not queue_only %}<form method="post">
         <button class="btn btn-view" type="submit">Отправить</button>
-    </form>
+    </form>{% endif %}
     {% if rows %}
     <div class="ui-table-scroll"><table>
         <tr><th>Тип</th><th>Мастер</th><th>Заявка</th><th>Что</th><th>Текст</th></tr>
@@ -46,7 +46,7 @@
             <td>{{ row.kind }}</td>
             <td>{{ row.master or '—' }}</td>
             <td>{{ row.uid or '—' }}</td>
-            <td>{{ row.what }}</td>
+            <td>{{ row.what }}{% if row.reason %}<br><b>{{row.reason}}</b> · {{row.source}}{% endif %}</td>
             <td>
                 {% if row.conflict_id %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="reviewed_result" value="{{ row.conflict_id }}">Расхождение разобрано</button></form>{% endif %}
                 {{ row.note or '—' }}

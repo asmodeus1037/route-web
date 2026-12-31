@@ -391,7 +391,7 @@ function submitAction() {
         if (data.success) {
             showToastModern('✅ Действие выполнено!', 'success');
             closeActionModal();
-            location.reload();
+            reloadDispatch();
         } else {
             showToastModern('❌ Ошибка: ' + data.error, 'error');
         }
@@ -739,7 +739,7 @@ function clearMaster(master) {
             document.getElementById('syncStatus').textContent = '✅ Снято ' + data.cleared + ' заявок';
             document.getElementById('syncStatus').style.color = '#22c55e';
             closeClearMasterModal();
-            location.reload();
+            reloadDispatch();
         } else {
             document.getElementById('syncStatus').textContent = '❌ Ошибка: ' + data.error;
             document.getElementById('syncStatus').style.color = '#ef4444';
@@ -765,7 +765,7 @@ function clearAllMasters() {
             document.getElementById('syncStatus').textContent = '✅ Снято ' + data.cleared + ' заявок';
             document.getElementById('syncStatus').style.color = '#22c55e';
             closeClearMasterModal();
-            location.reload();
+            reloadDispatch();
         } else {
             document.getElementById('syncStatus').textContent = '❌ Ошибка: ' + data.error;
             document.getElementById('syncStatus').style.color = '#ef4444';
@@ -1411,17 +1411,35 @@ function closeCreateTicket() {
 }
 
 var darksOptions = null;
-
-function ensureDarksOptions(force) {
-    if (darksOptions && darksOptions.length && !force) return;
-    fetch('/api/darks_options', { credentials: 'same-origin' })
-        .then(readApi)
-        .then(function(data) {
-            darksOptions = (data && data.items) || [];
-        })
-        .catch(function() {
-            darksOptions = [];
+var loadingStores=false;
+async function reloadDispatch(){
+    try{
+        const r=await fetch('/admin?snapshot=1',{cache:'no-store'});
+        if(!r.ok||r.redirected)throw Error();
+        const snapshot=await r.json();
+        directionsData=DATA.directions=snapshot.directions;
+        DATA.darksPeople=snapshot.darksPeople;
+        curatorSent=DATA.curatorSent=snapshot.curatorSent;
+        document.querySelectorAll('.tab-btn[data-tab] .count').forEach(el=>{
+            const i=Number(el.closest('[data-tab]').dataset.tab.split('-')[1])-1;
+            el.textContent='('+((directionsData[TAB_NAMES[i]]||{}).tickets||[]).length+')';
         });
+        renderCurrentTab();
+        refreshQueueStatus();
+    }catch(e){showToastModern('Проверьте данные перед повтором. Список не удалось обновить.','error')}
+}
+
+async function ensureDarksOptions(force){
+    if(loadingStores)return;
+    loadingStores=true;
+    try{
+        const data=await fetch('/api/darks_options'+(force?'?refresh=1':''),{credentials:'same-origin',cache:'no-store'}).then(readApi);
+        if(!data.success)throw Error();
+        darksOptions=data.items;
+        if(force)showToastModern('Дарксторов в справочнике · '+darksOptions.length,'success');
+        if(darksOptions.length){filterDarksAddress();filterDocAddress()}
+    }catch(e){showToastModern('Не удалось обновить справочник дарксторов','error')}
+    finally{loadingStores=false}
 }
 
 function escAttr(value) {
@@ -1694,9 +1712,10 @@ function supplierBadge(name) {
 
 function sentMark(darks, ticketCount) {
     var mark = curatorSent[String(darks)];
+    if (!mark || !mark.sent) return '';
     if (!mark || !mark.at) return '';
     var changed = mark.tickets && mark.tickets !== ticketCount;
-    var text = mark.sent ? ('Куратору отправлено ' + mark.at) : ('Куратору не ушло ' + mark.at + ': бот не нашёл числовой Telegram ID');
+    var text = 'Куратору отправлено ' + mark.at;
     if (mark.sent && changed) text += ', список изменился';
     return '<div class="sent-mark' + (changed || !mark.sent ? ' warn' : '') + '">' + text + '</div>';
 }
@@ -2181,7 +2200,7 @@ function reconcileSheet() {
         if (data.success) {
             document.getElementById('syncStatus').textContent = data.message;
             document.getElementById('syncStatus').style.color = '#22c55e';
-            setTimeout(function() { location.reload(); }, 1200);
+            setTimeout(function() { reloadDispatch(); }, 1200);
         } else {
             document.getElementById('syncStatus').textContent = 'Ошибка: ' + (data.error || '');
             document.getElementById('syncStatus').style.color = '#ef4444';
@@ -2210,7 +2229,7 @@ function syncAll() {
         if (data.success) {
             document.getElementById('syncStatus').textContent = data.cached ? 'Данные уже свежие, таблицу не открывал' : 'Синхронизация завершена';
             document.getElementById('syncStatus').style.color = '#22c55e';
-            setTimeout(function() { location.reload(); }, 1500);
+            setTimeout(function() { reloadDispatch(); }, 1500);
         } else {
             document.getElementById('syncStatus').textContent = '❌ Ошибка: ' + data.error;
             document.getElementById('syncStatus').style.color = '#ef4444';
@@ -2303,7 +2322,7 @@ function refreshQueueStatus() {
             var el = document.getElementById('queueText');
             if (el) {
                 el.textContent = data.count
-                    ? ('В таблицу ещё не дошло: ' + data.count)
+                    ? ('Очередь Google · операций '+data.count+' · заявок '+uids.length+' ↗')
                     : 'Таблица догоняет сама';
             }
             var replacementWaiting = document.getElementById('replacementWaiting');

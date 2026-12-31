@@ -140,7 +140,7 @@ def install(site):
                     rental,registry=cache['books']
                     tables=read(rental,MOVES+['Учет вело ВВ'],['O','I','J','H'])
                     tables.update(read(registry,BASE,['F','K']))
-                    cache.update(tables=tables,until=time.monotonic()+60)
+                    cache.update(tables=tables,until=time.monotonic()+5)
                 snapshot=cache['tables']
             result=build(snapshot,query,site)
             if result.get('sn'):

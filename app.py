@@ -637,7 +637,7 @@ def is_quota_error(exc):
 
 def load_darks_reference(force=False):
     global darks_ref, _darks_loaded_at
-    if darks_ref and not force and time.time() - _darks_loaded_at < 90:
+    if darks_ref and not force and time.time() - _darks_loaded_at < 30:
         return darks_ref
     try:
         sheet_client = get_sheet_client()
@@ -1147,18 +1147,32 @@ def sheet_col(header, titles, fallback):
             return index
     return fallback
 
-def load_bike_rows(max_age=600):
-    now_ts = time.time()
-    if _bike_rows_cache['rows'] and now_ts - _bike_rows_cache['ts'] < max_age:
-        return _bike_rows_cache['rows']
-    rows = get_sheet_client().worksheet('База данных вело').get_all_values()
-    _bike_rows_cache['rows'] = rows or []
-    _bike_rows_cache['ts'] = now_ts
-    return _bike_rows_cache['rows']
+_fleet_read_lock=threading.Lock()
+_fleet_source=None
+
+def load_bike_rows(max_age=5):
+    global _fleet_source
+    with _fleet_read_lock:
+        if _bike_rows_cache['rows'] and time.time()-_bike_rows_cache['ts']<min(5,max_age):
+            return _bike_rows_cache['rows']
+        if _fleet_source is None:
+            _fleet_source=get_gspread_client().open_by_key(IOT_VEHICLES_SHEET_ID)
+        raw=_fleet_source.values_get("'Учет вело ВВ'!A:H").get('values',[])
+        if len(raw)<2 or raw[0][:5]!=['Номер рамы','Гос номер','IoT','Адрес','Дарк']:
+            raise ValueError('Проверьте структуру учёта ВВ')
+        rows=[raw[0][:5]+['Тип вело','Направление','Прошивка','Компания']]
+        for r in raw[1:]:
+            v=(r+['']*8)[:8]
+            sn=v[0].strip().upper()
+            kind=('Красный' if sn.startswith('275') else 'Аймико' if sn.startswith('201220251') else
+                  'Джетсон' if sn.startswith('IKI') else 'Монстр' if sn else '')
+            rows.append(v[:5]+[kind,darks_ref.get(v[4].strip(),{}).get('direction',''),'',v[7]])
+        _bike_rows_cache.update(rows=rows,ts=time.time())
+        return rows
 
 def bike_lookup():
     now_ts = time.time()
-    if _bike_lookup_cache['by_dark_gos'] and now_ts - _bike_lookup_cache['ts'] < 600:
+    if _bike_lookup_cache['by_dark_gos'] and now_ts - _bike_lookup_cache['ts'] < 5:
         return _bike_lookup_cache['by_dark_gos']
     mapping = {}
     try:
@@ -1502,7 +1516,7 @@ def supplier_of(gos_value):
 
 def get_bike_type_by_gos_map():
     now_ts = time.time()
-    if _bike_type_cache['by_gos'] and now_ts - _bike_type_cache['ts'] < 600:
+    if _bike_type_cache['by_gos'] and now_ts - _bike_type_cache['ts'] < 5:
         return _bike_type_cache['by_gos']
     mapping = {}
     suppliers = {}
@@ -4423,7 +4437,7 @@ def api_darks_options():
     if session.get('role') != 'admin':
         return jsonify({'success': False, 'error': 'Только для руководителя'}), 403
     try:
-        ref = load_darks_reference() or {}
+        ref = load_darks_reference(force=request.args.get('refresh')=='1') or {}
     except Exception:
         return jsonify({'success': False, 'error': 'Список дарксторов не открылся'})
     items = []
@@ -6205,6 +6219,8 @@ def admin_panel():
             'curators': shown,
             'address': (info or {}).get('address') or '',
         }
+    if request.args.get('snapshot')=='1':
+        return jsonify(directions=directions,darksPeople=darks_people,curatorSent=curator_sent_map()),200,{'Cache-Control':'no-store'}
     state = db.status()
     active = admin_inbox.active_count(db) if state.get('configured') else None
     state = db.status()
@@ -7060,6 +7076,7 @@ def pending_delivery_rows():
         else:
             what = {'status_update':'Ждёт записи статуса', 'assign':'Ждёт записи назначения'}.get(task.get('type'), report_label(task))
         rows.append({
+            'in_queue': True, 'source': task.get('source',''),
             'kind': 'Эвакуация' if is_evacuation else 'Заявка',
             'master': data.get('master') or '',
             'uid': task.get('uid') or '',
@@ -7142,12 +7159,22 @@ def admin_pending():
         except Exception as exc:
             error = 'Google не принял: ' + str(exc)[:240]
     rows, last_error, last_at = pending_delivery_rows()
+    queue_only=request.args.get('queue')=='1'
+    rows=[r for r in rows if r.get('in_queue')] if queue_only else [r for r in rows if r['kind']!='Уведомление куратору']
+    if queue_only and rows:
+        try:
+            found=live_ticket_rows({r['uid'] for r in rows})
+            for r in rows:
+                uid=r['uid']
+                r['reason']=('ID отсутствует в исходных листах' if uid not in found else 'ID повторяется в таблице' if not found[uid] else 'Изменился лист заявки' if found[uid][0]!=r['source'] else 'Проверяется запись')
+        except Exception:
+            error='Не удалось проверить исходные листы'
     if not error and last_error and rows:
         error = last_error
     duplicates = (read_cache('ticket_conflicts.json') or {}).get('conflicts', {})
     duplicates = sorted(duplicates.items(), key=lambda item: all(row['status'] == 'done' for row in item[1]))
     return render_template('admin_pending.html', rows=rows, notice=notice, error=error, last_at=last_at,
-                           duplicates=duplicates, csrf=csrf_token())
+                           duplicates=[] if queue_only else duplicates, queue_only=queue_only, csrf=csrf_token())
 
 
 @app.post('/admin/pending/evacuation')
@@ -9393,9 +9420,7 @@ def transit_replace():
 # ============================================================
 def find_bike_in_database(gos_number, darks_number):
     try:
-        sheet_client = get_sheet_client()
-        worksheet = sheet_client.worksheet("База данных вело")
-        rows = worksheet.get_all_values()
+        rows = load_bike_rows(max_age=0)
         
         if len(rows) <= 1:
             return None
@@ -9452,19 +9477,10 @@ def replacement_plate(value):
 def replacement_inventory(force=False):
     global _replacement_inventory_cache
     cached_at, cached = _replacement_inventory_cache
-    if not force and cached is not None and time.monotonic() - cached_at < 20:
+    if not force and cached is not None and time.monotonic() - cached_at < 5:
         return cached
-    book = get_sheet_client()
-    rows = book.values_get("'База данных вело'!A:E").get('values', [])
-    header = rows[0] if rows else []
-    fields = (['s/n', 'номер рамы'], ['гос', 'гос номер', 'госномер'], ['iot', 'номер iot'],
-              ['адрес'], ['дарк', 'даркстор', 'дс', 'номер дс'])
-    columns = [sheet_col(header, names, -1) for names in fields]
-    if min(columns) < 0:
-        rows = book.values_get("'База данных вело'!A:Z").get('values', [])
-        columns = [sheet_col(rows[0] if rows else [], names, -1) for names in fields]
-    if min(columns) < 0:
-        raise ValueError('В «База данных вело» не найдены колонки рамы, госномера, IoT, адреса и даркстора.')
+    rows=load_bike_rows(max_age=0 if force else 5)
+    columns=range(5)
     bikes, frames, modules, plates = {}, {}, {}, {}
     for position, row in enumerate(rows[1:], 2):
         serial, gos, iot, address, dark = (_sheet_cell(row, index) for index in columns)

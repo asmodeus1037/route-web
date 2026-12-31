@@ -45,7 +45,8 @@ def collect(site):
                 add('/admin/ops','Операции',[r.get('id') or r.get('uid') or str(r),r.get('remind')],r.get('title') or r.get('text') or r.get('kind') or 'Новое событие')
     def pending():
         for r in site.pending_delivery_rows()[0]:
-            add('/admin/pending','Не дошло',[r['uid'],r['master'],r['what']],r['master']+' · '+r['what'])
+            if r['kind']=='Уведомление куратору':continue
+            add('/admin/pending','Не дошло',[r['uid'],r['master'],r['what']],r['uid']+' · '+r['master']+' · '+r['what'])
     def replacements():
         if site.db.status().get('configured'):
             for uid,state,version in site.db.inbox_replacements():
@@ -57,7 +58,7 @@ def collect(site):
         for group in (site.get_admin_cache() or {}).get('directions',{}).values():
             for r in group.get('tickets',[]):
                 if r.get('uid') and r.get('status') in ('pending','todo','supply','pickup','evacuation','gai') and not r.get('master') and not r.get('assigned_to'):
-                    add('/admin','Заявка без мастера',[r['uid'],r.get('darks'),r.get('gos')],str(r['uid'])+' · ДС '+str(r.get('darks','')))
+                    add('/admin','Без мастера',[r['uid'],r.get('darks'),r.get('gos')],str(r['uid'])+' · ДС '+str(r.get('darks','')))
     for func in (ozon,workshop,disposal,issues,corrections,ops,orders,tickets,pending,replacements):
         try:func()
         except Exception:

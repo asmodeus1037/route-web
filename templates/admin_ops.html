@@ -115,7 +115,7 @@
                 }
                 var box = document.getElementById('remind-' + uid);
                 if (box) box.remove();
-                location.reload();
+                refreshAdminSection('body > .wrap');
             })
             .catch(function() { alert('Нет сети'); });
     }
@@ -145,7 +145,7 @@
                     alert(data.error || 'Не отметилось');
                     return;
                 }
-                location.reload();
+                refreshAdminSection('body > .wrap');
             })
             .catch(function() { alert('Нет сети'); });
     }

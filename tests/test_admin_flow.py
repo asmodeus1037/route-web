@@ -37,13 +37,27 @@ class AdminFlow(unittest.TestCase):
             pending.assert_not_called()
             issues.assert_not_called()
 
+    def test_fleet_primary(self):
+        import app
+        book=Mock()
+        book.values_get.return_value={'values':[['Номер рамы','Гос номер','IoT','Адрес','Дарк','Комментарий','Проверка','Компания'],['275123','РЕ111Р','25-0101','Адрес','8317','не показывать','x','Test']]}
+        with patch.object(app,'_fleet_source',book),patch.object(app,'_bike_rows_cache',{'ts':0,'rows':[]}):
+            row=app.load_bike_rows()[1]
+            self.assertEqual(row[1],'РЕ111Р')
+            self.assertEqual(row[8],'Test')
+            self.assertNotIn('не показывать',row)
+            book.values_get.return_value['values'][1][1]='РЕ222Р'
+            self.assertEqual(app.load_bike_rows(0)[1][1],'РЕ222Р')
+            book.values_get.return_value={'values':[]}
+            with self.assertRaises(ValueError):app.load_bike_rows(0)
+
     def test_edit(self):
         import app,shift_editor
         book=Mock()
         grid=[['ФИО']+[str(i)+'/1' for i in range(1,32)],['Кочемазов Даниил']+['1']*31]
         book.fetch_sheet_metadata.return_value={'sheets':[dict(properties=dict(title='Январь 27',sheetId=7),data=[dict(rowData=[dict(values=[dict(formattedValue=v,userEnteredValue={'stringValue':v}) for v in row]) for row in grid])])]}
         rows=shift_editor.snapshot(book,'Январь 27')
-        with patch.object(app,'_roster_book',book),patch.object(app,'_roster_rows',{}),patch.object(app,'shift_report_items',return_value=[]):
+        with patch.object(app,'CACHE_DIR',os.environ['ROUTE_CACHE_DIR']),patch.object(app,'_roster_book',book),patch.object(app,'_roster_rows',{}),patch.object(app,'shift_report_items',return_value=[]):
             res=self.c.get('/admin/field-schedule?day=2027-01-01')
             self.assertIn('Кочемазов Данил',res.get_data(as_text=True))
             with self.c.session_transaction() as s:token=s['management_csrf']
@@ -58,5 +72,16 @@ class AdminFlow(unittest.TestCase):
             self.assertEqual(update['start'],dict(sheetId=7,rowIndex=1,columnIndex=2))
             self.assertEqual(update['rows'][0]['values'][0]['userEnteredValue'],dict(numberValue=1))
             self.assertIn('тест',update['rows'][0]['values'][0]['note'])
+            self.assertIn('backgroundColorStyle',update['fields'])
+            batch=dict(person=body['person'],changes=[dict(body),dict(body,date='2027-01-03',revision='wrong',mark='НН')])
+            self.assertEqual(self.c.post(url,json=batch,headers=h).status_code,409)
+            book.batch_update.assert_called_once()
+            batch['changes'][1]['revision']=rows[1][3].rev
+            self.assertEqual(self.c.post(url,json=batch,headers=h).status_code,200)
+            edits=book.batch_update.call_args[0][0]['requests']
+            self.assertEqual(len(edits),2)
+            self.assertEqual(edits[1]['updateCells']['rows'][0]['values'][0]['userEnteredValue']['stringValue'],'Н/Н')
+            history=self.c.get('/api/admin/field-schedule/history',query_string={'person':body['person'],'month':'2027-01'})
+            self.assertEqual(len(history.get_json()['rows']),3)
             with self.assertRaises(ValueError):
                 shift_editor.update(book,shift_editor.Cell({'userEnteredValue':{'formulaValue':'=1'}},1,2,7),'В','')
