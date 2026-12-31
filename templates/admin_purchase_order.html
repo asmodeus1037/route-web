@@ -152,6 +152,40 @@ function copyOrder() {
     alert(text);
 }
 function saveOrder() {
+    const receiving=!locked && document.getElementById('status').value==='Пришло';
+    const check={};
+    if(receiving && {{ check_required|tojson }}){
+        const plan={{ order.get('ordered_items',order['items'])|tojson }};
+        const codes=new Set([...plan,...lines].map(i=>i.article));
+        let changes=false;
+        const report=Array.from(codes,a=>{
+            const p=plan.find(i=>i.article===a),r=lines.find(i=>i.article===a);
+            const x=p?p.qty:0,y=r?r.qty:0;
+            if(x!==y)changes=true;
+            return a+' · '+(p||r).name+' · '+x+' → '+y+(x!==y?' ⚠':'');
+        });
+        const dlg=document.createElement('dialog');
+        dlg.style.cssText='width:min(610px,85vw);border:1px solid #bfd6ea;border-radius:16px;color:#15344e';
+        dlg.innerHTML='<form><h2>Сверка поставки</h2><p>Заказано → принято. Для правок вернись в заказ.</p><div style="white-space:pre-wrap;max-height:36vh;overflow:auto;line-height:1.8"></div><p><input required maxlength="120" name="doc" placeholder="Номер накладной"></p><textarea name="note" maxlength="600" placeholder="Причина расхождений"></textarea><p><label><input type="checkbox" required style="width:auto"> Сверил артикулы и количество с накладной</label></p><button type="button">Назад</button> <button type="submit">Подтвердить приёмку</button></form>';
+        document.body.append(dlg);
+        dlg.querySelector('div').textContent=report.join('\n');
+        dlg.querySelector('textarea').required=changes;
+        dlg.querySelector('button').onclick=()=>dlg.close();
+        dlg.onclose=()=>dlg.remove();
+        const snapshot=JSON.stringify(lines);
+        dlg.querySelector('form').onsubmit=e=>{
+            e.preventDefault();
+            const data=new FormData(e.target);
+            dlg.close();
+            if(snapshot!==JSON.stringify(lines))return alert('Состав изменился. Повтори сверку.');
+            submitOrder({checked:true,doc:data.get('doc'),note:data.get('note')});
+        };
+        dlg.showModal();
+        return;
+    }
+    submitOrder(check);
+}
+function submitOrder(check) {
     var button = document.getElementById('orderAction');
     if (button.disabled) return;
     button.disabled = true;
@@ -161,7 +195,7 @@ function saveOrder() {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(request)
+        body: JSON.stringify(Object.assign(request,check))
     }).then(function(response) { return response.json(); }).then(function(data) {
         if (!data.success) {
             alert(data.error || 'Не записалось');

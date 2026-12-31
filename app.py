@@ -6127,7 +6127,7 @@ def restrict_workshop_accounts():
     endpoint = request.endpoint or ''
     public = {'login_page', 'api_login', 'auto_login', 'logout', 'static', 'static_files', 'service_worker',
               'battery_nfc_demo'}
-    approvals = {'management.disposal_reviews', 'management.disposal_photo', 'management.decide_disposal'}
+    approvals = {'management.disposal_reviews', 'management.disposal_photo', 'management.decide_disposal','workshop_board'}
     if session.get('role') == 'shop_admin' and endpoint in approvals:
         return None
     if endpoint and not endpoint.startswith('shop.') and endpoint not in public:
@@ -8910,7 +8910,7 @@ def api_purchase_order():
             'supplier_id': code,
             'supplier': supplier,
             'status': 'Заказано',
-            'items': items,
+            'items': items, 'ordered_items': items,
         }
         orders.insert(0, order)
         save_purchase_orders(orders)
@@ -8959,6 +8959,7 @@ def admin_purchase_order(order_id):
         order=order,
         total=order_total(order),
         choices=choices,
+        check_required=get_msk_now().date().isoformat()>='2027-01-01',
         statuses=SUPPLY_STATUSES,
         notice=request.args.get('notice') or '',
         error=request.args.get('error') or '',
@@ -8979,6 +8980,7 @@ def api_purchase_order_update(order_id):
             return jsonify({'success': False, 'error': 'Такого заказа нет'}), 404
         if data.get('revision') != order.get('revision', 0):
             return jsonify({'success': False, 'error': 'Заказ уже изменился. Обновите страницу.'}), 409
+        order.setdefault('ordered_items',order['items'])
         if data.get('action') == 'reopen':
             if order.get('status') != 'Пришло':
                 return jsonify({'success': False, 'error': 'Заказ уже открыт для правок'}), 409
@@ -8993,6 +8995,10 @@ def api_purchase_order_update(order_id):
             items = items_for_order(order, payload)
             if not items:
                 return jsonify({'success': False, 'error': 'Оставьте хотя бы одну позицию'}), 400
+            if status == 'Пришло':
+                error = workshop_admin.verify(order,items,payload,data,get_msk_now(),session.get('master_login') or session.get('master_name') or 'admin')
+                if error:
+                    return jsonify(success=False,error=error),400
             order['status'] = status
             order['items'] = items
             if status == 'Пришло':
@@ -10860,6 +10866,8 @@ ensure_queue_thread()
 
 import phone_sync
 phone_sync.install(sys.modules[__name__])
+import workshop_admin
+workshop_admin.install(sys.modules[__name__])
 import bike_passport
 bike_passport.install(sys.modules[__name__])
 

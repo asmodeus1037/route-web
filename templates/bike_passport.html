@@ -43,7 +43,7 @@ const place=()=>[bike.dark&&(/^\d+$/.test(bike.dark)?'ДС ':'')+bike.dark,bike.
 function mini(){
  send('mini');document.body.className='miniView';scrollTo(0,0);
  const b=bike,r=repairs[0];
- root.innerHTML='<section class="sheet">'+topbar+art+title()+warning()+line('Рама',b.sn)+line('Модуль IoT',b.iot)+line('Место',place())+
+ root.innerHTML='<section class="sheet">'+topbar+art+title()+warning()+line('Рама',b.sn)+line('Модуль IoT',b.iot)+line('Место',place())+line('Оценка запчастей',b.cost?.history?.total?b.cost.history.total.toLocaleString('ru-RU')+' ₽':'Нет оценки')+
  '<div class="note">'+(r?'<b>Последний ремонт · '+esc(r.date.split(' ')[0])+'</b><p>'+esc(r.detail)+'</p><p>'+esc(r.work.slice(0,95))+(r.work.length>95?'…':'')+'</p>':'Нет завершённых ремонтов в истории цеха')+'</div>'+
  '<button class="btn" onclick="full(0)">Открыть полный паспорт '+icon('go')+'</button><button class="btn ghost" onclick="full(1)">История ремонтов</button>'+
  (query!==initial?'<button class="btn ghost" onclick="load(initial)">К выбору рамы</button>':'')+'</section>';
@@ -61,12 +61,19 @@ async function copy(k){
  try{await navigator.clipboard.writeText(bike[k]);toast.hidden=false;toast.textContent='Скопировано';setTimeout(()=>toast.hidden=true,1400)}
  catch{prompt('Скопируйте значение',bike[k])}
 }
+function costBlock(b){
+ const c=b.cost;
+ if(!c)return '<div class="card block">Себестоимость временно недоступна</div>';
+ const show=(d,name)=>'<h3>'+name+'</h3><b>'+(d.lines.some(r=>r.amount!=null)?d.total.toLocaleString('ru-RU')+' ₽':'Нет оценки')+'</b>'+
+ '<details><summary>Строк расхода · '+d.lines.length+'</summary>'+d.lines.map(r=>line(esc(r.time)+' · '+esc(r.part)+(r.qty?' × '+r.qty:''),r.amount==null?'Без оценки':r.amount+' ₽')).join('')+'</details>';
+ return '<div class="card block"><h2>Себестоимость · детали</h2>'+show(c.history,'По истории рамы')+show(c,'Цех · пилот отдельно')+'<p class="mini">Оценка по средним ценам поступлений или справочнику. Строки без оценки, выезды, работа и логистика в сумму не входят.</p></div>';
+}
 function full(n){
  send('full');document.body.className='';
  const b=bike;
  const specs=['sn','iot','account'].map((key,i)=>'<div><small>'+['Номер рамы','Модуль IoT','Учёт'][i]+'</small><b>'+esc(b[key]||'—')+(i<2&&b[key]?'<button aria-label="Копировать" onclick="copy(\''+key+'\')">'+icon('copy')+'</button>':'')+'</b></div>').join('');
  const numbers='<div class="card block"><h2>История госномеров</h2>'+plates.map(g=>'<div class="line"><span class="plate">'+esc(g)+'</span><small>'+esc(g===b.gos?'Текущий':b.events.find(e=>e.gos===g)?.date.split(' ')[0])+'</small></div>').join('')+'<p class="mini">Для прежних номеров показана дата записи в журнале.</p></div>';
- const stats='<div class="card block"><h2>По всей истории</h2><div class="stats">'+[[repairs.length,'Ремонты'],[plates.length,'Номера'],[b.events.filter(e=>e.source==='Замены вело').length,'Замены']].map(([v,t])=>'<div><b>'+v+'</b><small>'+t+'</small></div>').join('')+'</div><p class="mini">Ремонты цеха по завершённым статусам. В заменах учтены выдачи и возвраты.</p></div>';
+ const stats=costBlock(b)+'<div class="card block"><h2>По всей истории</h2><div class="stats">'+[[repairs.length,'Ремонты'],[plates.length,'Номера'],[b.events.filter(e=>e.source==='Замены вело').length,'Замены']].map(([v,t])=>'<div><b>'+v+'</b><small>'+t+'</small></div>').join('')+'</div><p class="mini">Ремонты цеха по завершённым статусам. В заменах учтены выдачи и возвраты.</p></div>';
  const parts=b.parts.map(p=>'<div class="tabline"><b>'+esc(p.date)+'</b><p>'+esc(p.text)+'</p><small>История статусов · строка '+p.row+'</small></div>').join('')||'<p class="sub">Нет записей о расходе.</p>';
  root.innerHTML=`<header><div class="brand"><img src="/static/img/vb.jpg">VB Service</div>${closeBtn}</header><main><div class="crumb"><button onclick="mini()">${icon('back')}К карточке</button> / Паспорт</div>
  <div class="hero card">${art}<div class="info"><div class="row"><div>${title()}</div><a class="btn ghost push" title="Корректировка" href="/admin/corrections?frame=${encodeURIComponent(b.sn)}" target="_blank" rel="noopener">${icon('edit')}Корректировка</a></div>

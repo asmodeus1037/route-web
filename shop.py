@@ -313,16 +313,18 @@ def ready_parts(state):
     requests = [e for e in state['history'] if e.get('needed') and e.get('uid')]
     covered = set()
     try:
+        aliases=current_app.config.get('SHOP_ALIASES',dict)()
         orders = sorted((o for o in current_app.config['SHOP_ORDERS']()
                          if o.get('status')=='Пришло' and o.get('received_at')),
                         key=lambda o:o['received_at'])
         for order in orders:
             for item in order['workshop_receipt']:
+                alias=aliases.get(json.dumps([order.get('supplier_id'),item['article']],ensure_ascii=False),'')
                 qty = int(item['qty'])
                 for event in requests:
                     if qty<=0:break
                     if (event['uid'] not in covered and event['timestamp']<=order['received_at']
-                            and key(event['needed']) in (key(item['name']), key(item['article']))):
+                            and key(event['needed']) in (key(item['name']), key(item['article']),key(alias))):
                         covered.add(event['uid'])
                         qty -= 1
     except (OSError,ValueError,TypeError,KeyError):
@@ -521,15 +523,24 @@ def finish():
                 f'{part} × {qty}' + (' (без списания)' if part in NON_STOCK_PARTS else '')
                 for part, qty in chosen.items()
             ) or 'Без запчастей'
+            try:
+                estimates=current_app.config.get('SHOP_ESTIMATES',dict)()
+                aliases=current_app.config.get('SHOP_ALIASES',dict)()
+            except Exception:
+                current_app.logger.warning('Оценка деталей недоступна')
+                estimates={}
+                aliases={}
             bike.pop('needed_parts', None)
             add_event(state, bike, 'НА ПРОВЕРКУ', name, comment, parts_text)
             for part, qty in chosen.items():
                 if part in NON_STOCK_PARTS:
                     continue
+                matches=[k for k,v in aliases.items() if v==part]
                 state.setdefault('uses', []).append({
+                    'reference_article': matches[0] if len(matches)==1 else None,
                     'time': now_text(), 'sn': bike['sn'], 'who': name, 'part': part, 'qty': qty, 'article_key': chosen_articles.get(part),
                     'repair_id': bike['repair_id'], 'attempt': bike['attempt'],
-                    'record_only': bool(record_only()), 'master_id': bike['master_id'],
+                    'estimate_price': estimates.get(part), 'record_only': bool(record_only()), 'master_id': bike['master_id'],
                 })
             save_state(state)
     return redirect(url_for('shop.home', view='queue'))

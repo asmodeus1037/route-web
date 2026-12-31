@@ -142,7 +142,13 @@ def install(site):
                     tables.update(read(registry,BASE,['F','K']))
                     cache.update(tables=tables,until=time.monotonic()+60)
                 snapshot=cache['tables']
-            return jsonify(build(snapshot,query,site)),200,{'Cache-Control':'private, no-store'}
+            result=build(snapshot,query,site)
+            if result.get('sn'):
+                try:
+                    result['cost']=site.workshop_admin.cost(site,result['sn'],result.get('parts',[]))
+                except Exception:
+                    site.logger.exception('Не удалось оценить детали')
+            return jsonify(result),200,{'Cache-Control':'private, no-store'}
         except Exception:
             site.logger.exception('Паспорт велосипеда')
             return jsonify(error='Не удалось сверить данные. Повторите через минуту.'),503

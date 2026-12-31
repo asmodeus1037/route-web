@@ -20,6 +20,7 @@
         </div>
         <a href="/logout">Выйти</a>
     </div>
+    {% if role == 'shop_admin' %}<a href='/shop/board'>Обзор мастерской ↗</a>{% endif %}
     {% if role == 'admin' %}
         {% set management_section = 'shop' %}{% include 'management_nav.html' %}
     {% endif %}
