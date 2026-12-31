@@ -59,7 +59,10 @@ def collect(site):
             for r in group.get('tickets',[]):
                 if r.get('uid') and r.get('status') in ('pending','todo','supply','pickup','evacuation','gai') and not r.get('master') and not r.get('assigned_to'):
                     add('/admin','Без мастера',[r['uid'],r.get('darks'),r.get('gos')],str(r['uid'])+' · ДС '+str(r.get('darks','')))
-    for func in (ozon,workshop,disposal,issues,corrections,ops,orders,tickets,pending,replacements):
+    def fleet():
+        import fleet_audit
+        fleet_audit.notices(site,add)
+    for func in (ozon,workshop,disposal,issues,corrections,ops,orders,tickets,pending,replacements,fleet):
         try:func()
         except Exception:
             site.logger.exception('Ошибка счётчика %s',func.__name__)

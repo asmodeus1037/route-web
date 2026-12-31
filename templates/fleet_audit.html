@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Парк и дубли · VB</title>
+<link rel="stylesheet" href="/static/css/ui.css?v=2">
+<link rel="stylesheet" href="/static/css/fleet-audit.css?v=1">
+</head>
+<body class="ui ui-admin-page">
+{% set management_section='control' %}{% include 'management_nav.html' %}
+<main class="fa">
+<header><div><a href="/admin/pending?queue=1">Центр сверки →</a>
+<h1>Парк и дубли</h1>
+<div>Автосверка каждые 5 минут · {{ audit.checked or 'Загружаем данные' }} МСК</div></div>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Сверить сейчас</button></form></header>
+{% if audit.error or stale %}<p role="alert">{{audit.error or 'Нет свежей сверки. Обнови через минуту.'}}</p>{% endif %}
+{% if audit.checked %}
+<div class="totals">
+{% for name,value in [('Рам в реестре',audit.reg),('Рам в ВВ',audit.vv),('Активных',audit.active),('На ДС по ВВ',audit.rent)] %}
+<section><strong>{{value}}</strong>{{name}}</section>{% endfor %}
+</div>
+<details><summary>Что проверяется</summary>
+<p>Все рамы рабочего реестра и «Учет вело ВВ», включая склад, кражи, ГАИ и списания. «Свободен» сопоставляется со складом. Цех проверяется по листу «Общее». Данные показывают учётное место. Физическое наличие подтверждает инвентаризация.</p>
+<p>Последние движения и Транзит проверяются за 30 дней. Пара рам и ДС ищется в обработанных заменах в пределах суток. Близкие по времени строки с отличиями — кандидаты для ручной проверки. Первые 15 минут от точного времени движения отведены на синхронизацию. Даты без года в хронологию не входят.</p>
+<p>Проверяем открытые заявки сайта, бота и М4 по ДС и госномеру. Разные работы могут относиться к одному велосипеду. Для совпадающих ID есть отдельный контроль. Сверка ничего не меняет в исходных листах. Повторы IoT считаются отдельно в каждой книге.</p></details>
+<div class="filters"><input id="find-fleet" type="search" placeholder="Рама, госномер, IoT, ДС или заявка" aria-label="Поиск по расхождениям">
+<select id="priority" aria-label="Важность"><option value="">Все приоритеты</option><option value="2">В первую очередь</option><option value="1">Для проверки</option></select></div>
+<nav id="categories"><button data-kind="" aria-pressed="true">Все · {{audit.issues|length}}</button>
+{% for title,n in audit.counts.items() %}<button data-kind="{{title}}" aria-pressed="false">{{title}} · {{n}}</button>{% endfor %}</nav>
+<h2 id="count" aria-live="polite">Проверок с замечаниями · {{audit.issues|length}}</h2>
+{% for row in audit.issues %}
+<article data-kind="{{row.category}}" data-level="{{row.level}}">
+<div><small>{{row.category}}</small><b>{{row.frame or row.topic}}</b>{% if row.frame %}<span>{{row.topic}}</span>{% endif %}</div>
+<div>{{row.a}}</div><div>{{row.b}}</div>
+</article>
+{% endfor %}
+{% endif %}
+</main>
+<script>
+const main=document.querySelector('.fa');
+main.querySelector('form').onsubmit=e=>{const b=e.target.querySelector('button');b.disabled=true;b.textContent='Сверяю…'};
+if(document.getElementById('categories')){
+ const tags=[...main.querySelectorAll('[data-kind]:is(button)')], rows=[...main.querySelectorAll('article')];
+ const q=main.querySelector('#find-fleet'), pri=main.querySelector('#priority');
+ const clean=s=>s.toUpperCase().replace(/[\s-]/g,'').replace(/[ABEKMHOPCTYX]/g,c=>'АВЕКМНОРСТУХ'['ABEKMHOPCTYX'.indexOf(c)]);
+ let kind='';
+ function filter(){
+   let n=0;
+   for(const r of rows){
+     r.hidden=!!((kind&&r.dataset.kind!==kind)||(pri.value&&r.dataset.level!==pri.value)||!clean(r.textContent).includes(clean(q.value)));
+     if(!r.hidden)n++;
+   }
+   main.querySelector('#count').textContent='Проверок с замечаниями · '+n;
+ }
+ for(const b of tags)b.onclick=()=>{kind=b.dataset.kind;tags.forEach(t=>t.setAttribute('aria-pressed',String(t===b)));filter()};
+ q.value=new URLSearchParams(location.search).get('q')||'';
+ if(q.value)filter();
+ q.oninput=filter;pri.onchange=filter;
+}
+</script></body></html>

@@ -4644,10 +4644,15 @@ def api_admin_ticket():
         'iot': '',
     }
     key = str(data.get('operation_id') or secrets.token_hex(16))
-    signature = secure_operation_key(json.dumps(data, sort_keys=True, ensure_ascii=False))
+    payload = {k:v for k,v in data.items() if k!='confirmed_duplicates'}
+    signature = secure_operation_key(json.dumps(payload, sort_keys=True, ensure_ascii=False))
     with data_file_lock('admin-ticket-create'):
         entry, state = operation_journal.get('admin-ticket', key)
         if entry is None:
+            if bike_type=='Электровелосипед' and gos:
+                challenge=fleet_audit.check_creation(sys.modules[__name__],data,darks,gos)
+                if challenge:
+                    return jsonify(challenge)
             entry = {'uid': uid, 'row': row, 'ticket': ticket, 'signature': signature, 'warning': warning,
                      'text': f'ДС {darks} · {bike_type}'}
             operation_journal.register('admin-ticket', key, entry)
@@ -10955,6 +10960,8 @@ ensure_queue_thread()
 
 import phone_sync
 phone_sync.install(sys.modules[__name__])
+import fleet_audit
+fleet_audit.install(sys.modules[__name__])
 import queue_review
 queue_review.install(sys.modules[__name__])
 import shift_editor

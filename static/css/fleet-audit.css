@@ -1,0 +1,13 @@
+.fa{max-width:1320px;margin:auto;padding:20px;color:#132f4b;font:15px/1.5 system-ui}
+.fa header,.fa .filters,.fa nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.fa header{justify-content:space-between}.fa h1{font-size:32px;margin:4px 0}.fa h2{font-size:18px}
+.fa button,.fa input,.fa select{font:inherit;cursor:pointer;background:white;color:#18528c;border:1px solid #c9dbea;border-radius:10px;padding:9px 13px}
+.fa button:hover,.fa button[aria-pressed=true],.fa form button{background:#086ca4;color:white}
+.fa .totals{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}
+.fa section,.fa article{padding:16px;background:white;border:1px solid #dbe6ee;border-radius:12px}
+.fa strong{display:block;font-size:26px;color:#086ca4}.fa summary{cursor:pointer;color:#24629e}
+.fa .filters{margin:16px 0}.fa input{flex:1;min-width:180px;cursor:text}.fa nav button{font-size:14px}
+.fa article:not([hidden]){display:grid;grid-template-columns:1fr 1fr 1.6fr;gap:14px;align-items:center;margin:8px 0;overflow-wrap:anywhere;white-space:pre-line;border-left:4px solid #e9b361}
+.fa article[data-level="2"]{border-left-color:#dc4253}.fa small,.fa b{display:block}.fa small{color:#486484}
+.fa [role=alert]{padding:12px;background:#fff1d7}
+@media(max-width:850px){.fa{padding:12px}.fa .totals{grid-template-columns:1fr 1fr;gap:6px}.fa article:not([hidden]){grid-template-columns:1fr;gap:6px}.fa .filters>*{width:100%}.fa nav{flex-wrap:nowrap;overflow:auto}.fa nav button{white-space:nowrap}}

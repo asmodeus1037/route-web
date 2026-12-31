@@ -1643,13 +1643,22 @@ function submitCreateTicket() {
     };
     payload.operation_id = submissionId('adminTicketAttempt', payload);
     submit.disabled = true;
-    fetch('/api/admin_ticket', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    })
-    .then(readApi)
+    function submitCheckedTicket() {
+        return fetch('/api/admin_ticket', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(readApi);
+    }
+    submitCheckedTicket()
     .then(function(data) {
+        if (!data.duplicate_token) return data;
+        if (!window.confirm(data.error)) return {cancelled:true};
+        payload.confirmed_duplicates = data.duplicate_token;
+        return submitCheckedTicket();
+    })
+    .then(function(data) {
+        if (data.cancelled) return;
         if (!data.success) {
             alert(data.error || 'Не создалось');
             return;
@@ -1729,6 +1738,18 @@ function renderTicketsGrouped(tickets, containerId) {
         if (!allTickets[i].is_done) active.push(allTickets[i]);
     }
     
+    function duplicateKey(t) {
+        if (!t.gos || !t.darks || /аккум|заряд|поставка|вывоз/i.test(t.type || '')) return '';
+        const number=String(t.gos).toUpperCase().replace(/[\s-]/g,'').replace(/[ABEKMHOPCTYX]/g,c=>'АВЕКМНОРСТУХ'['ABEKMHOPCTYX'.indexOf(c)]);
+        return number ? t.darks+'|'+number : '';
+    }
+    const bikeGroups = new Map();
+    for (const item of active) {
+        const key=duplicateKey(item);
+        if (!key) continue;
+        if (!bikeGroups.has(key)) bikeGroups.set(key,new Set());
+        bikeGroups.get(key).add(item.uid);
+    }
     // Считаем статусы КОРРЕКТНО - эвакуация определяется по статусу 'todo' И note с 'ЭВАКУАЦИЯ:'
     var pending = 0;
     var evacuation = 0;
@@ -1864,6 +1885,10 @@ function renderTicketsGrouped(tickets, containerId) {
             html += '<div class="ticket-row' + taskClass + (isEvacuation ? ' evacuation-row' : '') + (isProcessed ? ' processed-row' : '') + (isMissing ? ' missing-row' : '') + (isQueued ? ' queued-row' : '') + (String(t.contact || '').trim().toLowerCase() === 'админ' ? ' admin-made' : '') + '" data-uid="' + t.uid + '">';
             html += '<span class="id">' + (t.gos || '—') + '</span>';
             html += '<span class="desc" title="' + (t.display_desc || t.desc || '-') + '">' + originBadge(t.source, t.contact) + supplierBadge(t.supplier) + (t.display_desc || t.desc || '-');
+            const groupSize=bikeGroups.get(duplicateKey(t))?.size || 0;
+            if (!t.is_done && groupSize>1) {
+                html += '<a href="/admin/fleet-audit?q='+encodeURIComponent(t.gos)+'" target="_blank" rel="noopener" style="display:inline-block;background:#fff1d6;color:#81400a;padding:3px 7px;border-radius:6px;margin:4px">Сверить заявки · '+groupSize+'</a>';
+            }
             if (t.contact) {
                 html += '<span class="who">отправил: ' + String(t.contact).replace(/[&<>]/g, '') + '</span>';
             }

@@ -13,7 +13,7 @@
 <div class="container">
     <p><a href="/admin">← В админку</a></p>
     <h1>{{ 'Центр сверки' if queue_only else 'Не дошло до таблицы' }}</h1>
-    <p><a href="/admin/pending/archive">Журнал решений →</a></p>
+    <p><a href="/admin/fleet-audit">Парк и дубли</a> · <a href="/admin/pending/archive">Журнал решений →</a></p>
     {% set management_section = 'field' %}{% include 'management_nav.html' %}
     <p>{% if queue_only %}Показаны отдельные операции. У одной заявки их может быть несколько. <a href="/admin/pending">Все проблемы записи</a>{% else %}<a href="/admin/pending?queue=1">Очередь заявок</a>{% endif %} Если указано «Нужна сверка записи», проверьте соответствующий лист. Для отправки в «Замены вело» откройте <a href="{{ url_for('admin_replacements') }}">Сверку замен</a>.</p>
     <p><strong>Ждут отправки или проверки · {{ rows|length }}</strong></p>
